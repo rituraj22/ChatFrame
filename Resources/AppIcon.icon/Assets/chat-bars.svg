@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg width="1024" height="1024" viewBox="0 0 1024 1024" xmlns="http://www.w3.org/2000/svg">
+  <defs>
+    <linearGradient id="chatBarsCrystal" x1="15%" y1="0%" x2="85%" y2="100%">
+      <stop offset="0%" stop-color="#7630FF"/>
+      <stop offset="52%" stop-color="#4A12DE"/>
+      <stop offset="100%" stop-color="#25068A"/>
+    </linearGradient>
+  </defs>
+  <rect x="216" y="403" width="258" height="66" rx="33" fill="url(#chatBarsCrystal)"/>
+  <rect x="216" y="515" width="192" height="66" rx="33" fill="url(#chatBarsCrystal)"/>
+</svg>

@@ -1,0 +1,29 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg width="1024" height="1024" viewBox="0 0 1024 1024" xmlns="http://www.w3.org/2000/svg">
+  <defs>
+    <radialGradient id="violetBloom" cx="44%" cy="46%" r="50%">
+      <stop offset="0%" stop-color="#A864FF" stop-opacity="0.52"/>
+      <stop offset="55%" stop-color="#6B2AE8" stop-opacity="0.22"/>
+      <stop offset="100%" stop-color="#22086E" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="cyanAuraTop" cx="76%" cy="24%" r="40%">
+      <stop offset="0%" stop-color="#48ECFF" stop-opacity="0.54"/>
+      <stop offset="52%" stop-color="#3872FF" stop-opacity="0.18"/>
+      <stop offset="100%" stop-color="#18127A" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="cyanAuraBottom" cx="74%" cy="68%" r="34%">
+      <stop offset="0%" stop-color="#52D6FF" stop-opacity="0.34"/>
+      <stop offset="55%" stop-color="#3B78FF" stop-opacity="0.12"/>
+      <stop offset="100%" stop-color="#161066" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="orchidGlow" cx="20%" cy="82%" r="34%">
+      <stop offset="0%" stop-color="#FF5CE0" stop-opacity="0.32"/>
+      <stop offset="55%" stop-color="#7B22E0" stop-opacity="0.10"/>
+      <stop offset="100%" stop-color="#1A064E" stop-opacity="0"/>
+    </radialGradient>
+  </defs>
+  <rect width="1024" height="1024" fill="url(#violetBloom)"/>
+  <rect width="1024" height="1024" fill="url(#cyanAuraTop)"/>
+  <rect width="1024" height="1024" fill="url(#cyanAuraBottom)"/>
+  <rect width="1024" height="1024" fill="url(#orchidGlow)"/>
+</svg>
