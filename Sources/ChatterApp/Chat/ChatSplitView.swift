@@ -27,7 +27,7 @@ public struct ChatSplitView: View {
     public let onRequestAddPane: (PaneAddAction) -> Void
     public let onRequestChangeChannel: () -> Void
     public let onRequestHistoryBrowser: (String) -> Void
-    public let onOpenSettings: () -> Void
+    public let onOpenSettings: (SettingsView.Section) -> Void
 
     @State private var showFilterBar = false
     @State private var filterText = ""

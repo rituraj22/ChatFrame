@@ -7,7 +7,7 @@ public struct CommandPaletteView: View {
     @ObservedObject public var settingsStore: SettingsStore
     @ObservedObject private var bookmarkStore: BookmarkStore
     public let onDismiss: () -> Void
-    public let onOpenSettings: () -> Void
+    public let onOpenSettings: (SettingsView.Section) -> Void
 
     @State private var query = ""
     @State private var selectedIndex = 0
@@ -17,7 +17,7 @@ public struct CommandPaletteView: View {
         engine: ChatEngine,
         settingsStore: SettingsStore,
         onDismiss: @escaping () -> Void,
-        onOpenSettings: @escaping () -> Void
+        onOpenSettings: @escaping (SettingsView.Section) -> Void
     ) {
         self.engine = engine
         self.settingsStore = settingsStore
@@ -253,13 +253,38 @@ public struct CommandPaletteView: View {
             shortcut: "⌘⇧L",
             run: { NotificationCenter.default.post(name: .chatterLoadOlderHistory, object: nil) }
         ))
+        let isAnon = settingsStore.activeAccount.isAnonymous
+        staticActions.append(PaletteAction(
+            id: "cmd:settings-accounts",
+            title: isAnon ? "Sign in with Twitch" : "Twitch Accounts & Auth",
+            subtitle: isAnon ? "Open Settings → Accounts to connect your Twitch account" : "Manage signed-in Twitch accounts & token refresh",
+            icon: "person.crop.circle",
+            shortcut: nil,
+            run: { onOpenSettings(.accounts) }
+        ))
+        staticActions.append(PaletteAction(
+            id: "cmd:settings-highlights",
+            title: "Highlights & Filters Settings",
+            subtitle: "Keyword highlights, ignored users, and blocked words",
+            icon: "sparkles",
+            shortcut: nil,
+            run: { onOpenSettings(.highlights) }
+        ))
+        staticActions.append(PaletteAction(
+            id: "cmd:settings-history",
+            title: "History & Background Logging Settings",
+            subtitle: "Configure local NDJSON archives, retention, and background channels",
+            icon: "tray.and.arrow.down",
+            shortcut: nil,
+            run: { onOpenSettings(.history) }
+        ))
         staticActions.append(PaletteAction(
             id: "cmd:settings",
             title: "Open Settings",
-            subtitle: "Appearance, accounts, highlights, filters",
+            subtitle: "Appearance, behavior, history, accounts, highlights",
             icon: "gearshape",
             shortcut: "⌘,",
-            run: onOpenSettings
+            run: { onOpenSettings(.appearance) }
         ))
 
         if trimmed.isEmpty {

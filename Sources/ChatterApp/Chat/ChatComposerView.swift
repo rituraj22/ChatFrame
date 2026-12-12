@@ -16,7 +16,7 @@ public struct ChatComposerView: View {
     public var onEscapeFallback: (() -> Void)? = nil
     public var onFocus: (() -> Void)? = nil
     public let onSend: (String) -> Void
-    public let onOpenSettings: () -> Void
+    public let onOpenSettings: (SettingsView.Section) -> Void
 
     @State private var showEmotePicker = false
     @State private var sentHistoryByChannel: [String: [String]] = [:]
@@ -213,7 +213,9 @@ public struct ChatComposerView: View {
                 .overlay(RoundedRectangle(cornerRadius: 8).stroke(Color(rgb: palette.border), lineWidth: 0.75))
 
                 if account.isAnonymous && channel.kind == .twitch {
-                    Button(action: onOpenSettings) {
+                    Button {
+                        onOpenSettings(.accounts)
+                    } label: {
                         Text("Sign in")
                             .font(.system(size: 11.5, weight: .semibold))
                             .padding(.horizontal, 10)
@@ -222,7 +224,7 @@ public struct ChatComposerView: View {
                             .foregroundStyle(.white)
                     }
                     .buttonStyle(.chatterInteractive)
-                    .help("Connect your Twitch account in Settings to chat")
+                    .help("Open Accounts Settings to sign in with Twitch")
                 } else {
                     Button(action: submitCurrentDraft) {
                         Image(systemName: "paperplane.fill")
@@ -261,7 +263,7 @@ public struct ChatComposerView: View {
 
     private func submitCurrentDraft() {
         if account.isAnonymous && channel.kind == .twitch {
-            onOpenSettings()
+            onOpenSettings(.accounts)
             return
         }
         let trimmed = draftText.trimmingCharacters(in: .whitespacesAndNewlines)

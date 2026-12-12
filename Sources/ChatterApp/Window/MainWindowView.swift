@@ -156,7 +156,7 @@ public struct MainWindowView: View {
                                     onRequestHistoryBrowser: { ch in
                                         openHistory(channel: ch)
                                     },
-                                    onOpenSettings: { openSettings() }
+                                    onOpenSettings: openSettings
                                 )
                                 .opacity(isActiveTab ? 1 : 0)
                                 .allowsHitTesting(isActiveTab)
@@ -272,7 +272,7 @@ public struct MainWindowView: View {
                     engine: engine,
                     settingsStore: settingsStore,
                     onDismiss: { withAnimation(.easeOut(duration: 0.1)) { showCommandPalette = false } },
-                    onOpenSettings: { openSettings() }
+                    onOpenSettings: openSettings
                 )
                 .transition(.opacity)
                 .zIndex(100)
@@ -487,6 +487,11 @@ public struct MainWindowView: View {
             }
 
             HStack(spacing: 10) {
+                if settingsStore.activeAccount.isAnonymous {
+                    welcomeShortcutPill("Sign in", icon: "person.crop.circle") {
+                        openSettings(.accounts)
+                    }
+                }
                 welcomeShortcutPill("Mentions", icon: "at.badge.plus") {
                     engine.openChannelInNewTab("/mentions")
                 }
@@ -604,7 +609,20 @@ private struct MainWindowObserversModifier: ViewModifier {
                 withAnimation(.easeOut(duration: 0.12)) { showCommandPalette.toggle() }
             }
             .onReceive(NotificationCenter.default.publisher(for: .chatterOpenSettings)) { note in
-                let section: SettingsView.Section = (note.object as? String) == "history" ? .history : .appearance
+                let section: SettingsView.Section
+                if let explicit = note.object as? SettingsView.Section {
+                    section = explicit
+                } else if let raw = (note.object as? String)?.lowercased() {
+                    switch raw {
+                    case "behavior": section = .behavior
+                    case "history": section = .history
+                    case "accounts": section = .accounts
+                    case "highlights": section = .highlights
+                    default: section = .appearance
+                    }
+                } else {
+                    section = .appearance
+                }
                 openSettings(section)
             }
             .onReceive(NotificationCenter.default.publisher(for: .chatterOpenHistoryBrowser)) { note in

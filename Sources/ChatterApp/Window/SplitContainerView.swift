@@ -17,7 +17,7 @@ public struct SplitContainerView: View {
     public let onRequestAddPane: (UUID, PaneAddAction) -> Void
     public let onRequestChangeChannel: (UUID) -> Void
     public let onRequestHistoryBrowser: (String) -> Void
-    public let onOpenSettings: () -> Void
+    public let onOpenSettings: (SettingsView.Section) -> Void
 
     @State private var draggedLeafID: UUID? = nil
     @State private var activeDropTarget: WorkspaceSplitDropTarget? = nil
@@ -35,7 +35,7 @@ public struct SplitContainerView: View {
         onRequestAddPane: @escaping (UUID, PaneAddAction) -> Void,
         onRequestChangeChannel: @escaping (UUID) -> Void,
         onRequestHistoryBrowser: @escaping (String) -> Void,
-        onOpenSettings: @escaping () -> Void
+        onOpenSettings: @escaping (SettingsView.Section) -> Void
     ) {
         self.engine = engine
         self.settingsStore = settingsStore
@@ -156,7 +156,7 @@ private struct SplitNodeRecursiveView: View {
     let onRequestAddPane: (UUID, PaneAddAction) -> Void
     let onRequestChangeChannel: (UUID) -> Void
     let onRequestHistoryBrowser: (String) -> Void
-    let onOpenSettings: () -> Void
+    let onOpenSettings: (SettingsView.Section) -> Void
 
     var body: some View {
         switch node {
@@ -224,7 +224,7 @@ private struct SplitBranchView: View {
     let onRequestAddPane: (UUID, PaneAddAction) -> Void
     let onRequestChangeChannel: (UUID) -> Void
     let onRequestHistoryBrowser: (String) -> Void
-    let onOpenSettings: () -> Void
+    let onOpenSettings: (SettingsView.Section) -> Void
 
     @State private var liveRatio: CGFloat? = nil
     @State private var dragStartRatio: CGFloat? = nil
@@ -329,7 +329,7 @@ private struct DroppableSplitLeafWrapper: View {
     let onRequestAddPane: (PaneAddAction) -> Void
     let onRequestChangeChannel: () -> Void
     let onRequestHistoryBrowser: (String) -> Void
-    let onOpenSettings: () -> Void
+    let onOpenSettings: (SettingsView.Section) -> Void
 
     private var palette: ThemePalette { settingsStore.activePalette }
 

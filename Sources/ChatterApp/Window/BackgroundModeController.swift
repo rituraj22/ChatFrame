@@ -237,7 +237,7 @@ public final class BackgroundModeController: NSObject, NSMenuDelegate, NSWindowD
     @objc private func handleManageChannels() {
         restoreFromBackgroundMode()
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) {
-            NotificationCenter.default.post(name: .chatterOpenSettings, object: "history")
+            NotificationCenter.default.post(name: .chatterOpenSettings, object: SettingsView.Section.history)
         }
     }
 
