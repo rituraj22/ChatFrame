@@ -1,24 +1,100 @@
-# ChatFrame
+<div align="center">
+  <img src="docs/assets/icon.png" alt="ChatFrame App Icon" width="144" height="144" />
 
-An ultra-fast, native macOS Twitch chat client built in Swift, AppKit, and SwiftUI.
+  <h1>ChatFrame</h1>
 
-**Website:** [https://rituraj.xyz/chat](https://rituraj.xyz/chat) · **Releases:** [GitHub Releases](https://github.com/rituraj22/ChatFrame/releases/latest) · **Issues:** [GitHub Issues](https://github.com/rituraj22/ChatFrame/issues)
+  <p><strong>An ultra-fast, native macOS Twitch chat client built in Swift, AppKit, and SwiftUI.</strong></p>
 
-## Install (macOS 14+ · Apple Silicon)
+  <p>
+    <a href="https://github.com/rituraj22/ChatFrame/releases/latest">
+      <img src="https://img.shields.io/github/v/release/rituraj22/ChatFrame?color=7c3aed&label=Release&style=flat-square" alt="Latest Release" />
+    </a>
+    <img src="https://img.shields.io/badge/macOS-14%2B%20Apple%20Silicon-0ea5e9?style=flat-square" alt="macOS 14+ Apple Silicon" />
+    <img src="https://img.shields.io/badge/Swift-5.9%20Native-f97316?style=flat-square" alt="Swift 5.9 Native" />
+    <a href="LICENSE">
+      <img src="https://img.shields.io/badge/License-MIT-10b981?style=flat-square" alt="MIT License" />
+    </a>
+  </p>
 
-### Homebrew (Recommended — no Gatekeeper warning)
+  <p>
+    <a href="https://github.com/rituraj22/ChatFrame/releases/latest/download/ChatFrame-macOS-arm64.zip"><strong>Download v1.1.0 (.zip)</strong></a>
+    &nbsp;·&nbsp;
+    <a href="https://rituraj.xyz/chat">Website</a>
+    &nbsp;·&nbsp;
+    <a href="#install">Install Guide</a>
+    &nbsp;·&nbsp;
+    <a href="https://github.com/rituraj22/ChatFrame/issues">Report an Issue</a>
+  </p>
+</div>
+
+<br />
+
+<div align="center">
+  <img src="docs/assets/screenshot-splits.png" alt="ChatFrame 4-pane multi-channel split grid on macOS with Prime sub highlights, 7TV/BTTV/FFZ emotes, badges, and first-time chatter highlights" width="900" />
+  <br />
+  <sub><em>4-pane recursive split grid with live emotes, Prime sub highlights, badges, and zero-overhead native AppKit feeds.</em></sub>
+</div>
+
+---
+
+## Install
+
+Requires **macOS 14 Sonoma or later** (Apple Silicon native).
+
+### Option 1: Homebrew (Recommended — zero Gatekeeper popup)
+
 ```bash
 brew install --cask --no-quarantine rituraj22/tap/chatframe
 ```
 
-### Direct Download
-1. Download `ChatFrame-macOS-arm64.zip` from [GitHub Releases](https://github.com/rituraj22/ChatFrame/releases/latest), unzip, and move `ChatFrame.app` to `/Applications`.
-2. ChatFrame is free and open-source without Apple notarization — clear the browser quarantine attribute once:
+> If Homebrew asks you to trust the custom tap first, run:
+> ```bash
+> brew tap rituraj22/tap && brew trust rituraj22/tap
+> brew install --cask --no-quarantine rituraj22/tap/chatframe
+> ```
+> To update later: `brew upgrade --cask chatframe`.
+
+### Option 2: Direct Download
+
+1. Download [**ChatFrame-macOS-arm64.zip**](https://github.com/rituraj22/ChatFrame/releases/latest/download/ChatFrame-macOS-arm64.zip) from [GitHub Releases](https://github.com/rituraj22/ChatFrame/releases/latest).
+2. Double-click the `.zip` and drag **`ChatFrame.app`** into **`/Applications`**.
+3. Because ChatFrame is free and open-source without Apple's paid notarization, macOS flags browser-downloaded apps until you clear the quarantine attribute once in Terminal:
    ```bash
    xattr -cr /Applications/ChatFrame.app
    ```
+4. Launch **ChatFrame** from `/Applications` or Spotlight.
+
+### Option 3: Build from Source
+
+Zero external Swift dependencies — compiles cleanly with SwiftPM:
+
+```bash
+git clone https://github.com/rituraj22/ChatFrame.git
+cd ChatFrame
+swift test
+./Scripts/build_app.sh release
+open dist/ChatFrame.app
+```
+
+---
+
+## Quick Start
+
+1. **Watch immediately**: ChatFrame works read-only out of the box over anonymous Twitch IRC — press `⌘T` (or `⌘K`) and type one or more channel names separated by spaces (e.g. `caedrel lirik shroud`) to open a multi-split tab immediately.
+2. **1-Click Twitch Sign-In**: Press `⌘,` → **Accounts** → **Sign in with Twitch** to authorize with Twitch's official Public Device Flow. Tokens stay encrypted in macOS Keychain with automatic refresh and zero Mac login password prompts.
+3. **Background Monitoring & Deleted Chat Logs**: Press `⌘⇧B` to hide the window to the menu bar and keep logging all joined channels (including deleted and timed-out messages) at near-zero CPU.
+
+---
 
 ## Highlights
+
+<div align="center">
+  <img src="docs/assets/screenshot-chat.png" alt="ChatFrame focused channel view with threaded replies, clickable links, mod and verified badges, first-time chatter highlights, and emotes" width="900" />
+  <br />
+  <sub><em>Focused single-channel view with threaded replies, clickable links, mod/bot/verified badges, and first-time chatter highlights.</em></sub>
+</div>
+
+<br />
 
 - **Native macOS Performance Engine**
   - Custom AppKit `NSTableView` message feed with O(1) circular ring buffers (`RingBuffer<ChatMessage>`), true incremental `insertRows` / `removeRows` updates, cached row heights, strict vertical-only scrolling, and 16ms coalesced batch flushes.
@@ -36,20 +112,7 @@ brew install --cask --no-quarantine rituraj22/tap/chatframe
   - **Saved Bookmarks** with instant filled icon state, self-hiding titlebar quick popover, and local JSON persistence (`~/Library/Application Support/ChatFrame/bookmarks.json`).
   - **Background Chat Monitoring & Logging (Including Deleted Chats)**: hide the window (`⌘⇧B`) to keep monitoring channels from the menu bar at near-zero CPU, archiving every message — including deleted and timed-out chats — into daily local NDJSON logs with Chatterino log import/export, chronological merging, and remote recent-messages backfill.
   - **Live Notifications**: right-click any streamer header to toggle native macOS notifications when they go live.
-  - **Spotlight-style Command Palette (`⌘K`)**, **In-Chat Filter (`⌘F`)** (`author:user`, `is:mod`, `is:sub`, `is:first`, `is:highlight`, `has:link`, `has:emote`, `-negation`), **Tab Autocomplete**, **Emote Picker (`⌘E`)**, **User Card Popover** (follow/sub age + full channel & cross-channel history), and **4 Themes** with automatic WCAG username color contrast adjustment.
-
-## Build & Run
-
-```bash
-# Run unit & performance tests
-swift test
-
-# Build optimized Release ChatFrame.app bundle (with native Liquid Glass .icon & ad-hoc codesign)
-./Scripts/build_app.sh release
-
-# Launch ChatFrame
-open dist/ChatFrame.app
-```
+  - **Spotlight-style Command Palette (`⌘K`)**, **In-Chat Filter (`⌘F`)** (`author:user`, `is:mod`, `is:sub`, `is:first`, `is:highlight`, `has:link`, `has:emote`, `-negation`), **Tab Autocomplete**, **Emote Picker (`⌘E`)**, **User Card Popover** (follow/sub age + full channel & cross-channel history with streamer colors), and **6 Themes** (`Dark`, `Graphite`, `Ocean`, `Forest`, `Light`, `Sand`) with automatic WCAG username color contrast adjustment.
 
 ## Keyboard Shortcuts
 
