@@ -1,0 +1,26 @@
+# Swift Package Manager & Build Outputs
+.build/
+.swiftpm/
+dist/
+DerivedData/
+*.xcodeproj
+*.xcworkspace
+*.xcuserdata
+*.xcuserstate
+
+# macOS & Editor Metadata
+.DS_Store
+.AppleDouble
+.LSOverride
+Icon?
+._*
+.vscode/
+.idea/
+*.swp
+*~
+
+# Local Logs, Caches & Secrets
+*.log
+.env
+.env.*
+*.local
