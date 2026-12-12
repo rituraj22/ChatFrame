@@ -5,6 +5,8 @@ ROOT_DIR="$(cd "$(dirname "$0")/.." && pwd)"
 CONFIG="${1:-release}"
 BUILD_DIR="$ROOT_DIR/dist"
 APP_BUNDLE="$BUILD_DIR/ChatFrame.app"
+APP_VERSION="${CHATFRAME_VERSION:-1.0.0}"
+APP_BUILD="${CHATFRAME_BUILD:-1}"
 
 echo "🔨 Building ChatFrame ($CONFIG)..."
 cd "$ROOT_DIR"
@@ -23,11 +25,13 @@ mkdir -p "$APP_BUNDLE/Contents/MacOS" "$APP_BUNDLE/Contents/Resources"
 cp "$BIN_PATH" "$APP_BUNDLE/Contents/MacOS/ChatFrame"
 chmod +x "$APP_BUNDLE/Contents/MacOS/ChatFrame"
 
-# Compile native macOS Liquid Glass .icon bundle (Assets.car + AppIcon.icns fallback)
+# Compile native macOS Liquid Glass .icon bundle via actool (Xcode 26+),
+# gracefully falling back to Scripts/generate_icon.swift on older Xcode toolchains.
 ICON_BUNDLE="$ROOT_DIR/Resources/AppIcon.icon"
+ICON_COMPILED=0
 if [[ -d "$ICON_BUNDLE" ]] && xcrun --find actool >/dev/null 2>&1; then
     echo "✨ Compiling native Liquid Glass AppIcon.icon via actool..."
-    xcrun actool "$ICON_BUNDLE" \
+    if xcrun actool "$ICON_BUNDLE" \
         --compile "$APP_BUNDLE/Contents/Resources" \
         --output-format human-readable-text \
         --notices --warnings --errors \
@@ -38,16 +42,22 @@ if [[ -d "$ICON_BUNDLE" ]] && xcrun --find actool >/dev/null 2>&1; then
         --development-region en \
         --target-device mac \
         --minimum-deployment-target 14.0 \
-        --platform macosx
+        --platform macosx; then
+        ICON_COMPILED=1
+    else
+        echo "⚠️ actool could not compile .icon bundle on this Xcode; falling back to generate_icon.swift..."
+    fi
     rm -f "$BUILD_DIR/icon-partial.plist"
-else
+fi
+
+if [[ "$ICON_COMPILED" -eq 0 ]]; then
     ICONSET_DIR="$BUILD_DIR/AppIcon.iconset"
     swift "$ROOT_DIR/Scripts/generate_icon.swift" "$ICONSET_DIR"
     iconutil -c icns "$ICONSET_DIR" -o "$APP_BUNDLE/Contents/Resources/AppIcon.icns"
     rm -rf "$ICONSET_DIR"
 fi
 
-cat > "$APP_BUNDLE/Contents/Info.plist" << 'EOF'
+cat > "$APP_BUNDLE/Contents/Info.plist" << EOF
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
@@ -71,9 +81,9 @@ cat > "$APP_BUNDLE/Contents/Info.plist" << 'EOF'
     <key>CFBundlePackageType</key>
     <string>APPL</string>
     <key>CFBundleShortVersionString</key>
-    <string>1.1.2</string>
+    <string>${APP_VERSION}</string>
     <key>CFBundleVersion</key>
-    <string>4</string>
+    <string>${APP_BUILD}</string>
     <key>NSHumanReadableCopyright</key>
     <string>Copyright © 2026 Rituraj. MIT License.</string>
     <key>LSApplicationCategoryType</key>

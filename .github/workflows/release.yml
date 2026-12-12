@@ -1,0 +1,91 @@
+name: Release macOS App
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag (e.g. v1.0.0)"
+        required: true
+        default: "v1.0.0"
+
+permissions:
+  contents: write
+
+jobs:
+  build-and-release:
+    runs-on: macos-15
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Resolve release version
+        id: meta
+        run: |
+          TAG="${GITHUB_REF_NAME}"
+          if [[ "${GITHUB_EVENT_NAME}" == "workflow_dispatch" ]]; then
+            TAG="${{ inputs.tag }}"
+          fi
+          VERSION="${TAG#v}"
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+          echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
+          echo "build=${GITHUB_RUN_NUMBER}" >> "$GITHUB_OUTPUT"
+
+      - name: Run unit and security tests
+        run: swift test
+
+      - name: Build ChatFrame.app (Release, Apple Silicon)
+        env:
+          CHATFRAME_VERSION: ${{ steps.meta.outputs.version }}
+          CHATFRAME_BUILD: ${{ steps.meta.outputs.build }}
+        run: |
+          chmod +x Scripts/build_app.sh
+          ./Scripts/build_app.sh release
+          codesign --verify --deep --strict dist/ChatFrame.app
+
+      - name: Package zip and SHA-256 checksum
+        run: |
+          cd dist
+          ditto -c -k --sequesterRsrc --keepParent ChatFrame.app ChatFrame-macOS-arm64.zip
+          shasum -a 256 ChatFrame-macOS-arm64.zip > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.meta.outputs.tag }}
+        run: |
+          SHA_LINE="$(cat dist/SHA256SUMS.txt)"
+          {
+            echo "## ChatFrame ${TAG} (macOS 14+ · Apple Silicon)"
+            echo ""
+            echo "### Install via Homebrew (Recommended — no Gatekeeper warning)"
+            echo '```bash'
+            echo "brew install --cask --no-quarantine rituraj22/tap/chatframe"
+            echo '```'
+            echo ""
+            echo "### Direct Download"
+            echo '1. Download `ChatFrame-macOS-arm64.zip` below, unzip, and drag `ChatFrame.app` to `/Applications`.'
+            echo "2. Because ChatFrame is free & open-source without Apple notarization, clear the browser quarantine attribute once:"
+            echo '   ```bash'
+            echo "   xattr -cr /Applications/ChatFrame.app"
+            echo '   ```'
+            echo ""
+            echo '### Checksum (`SHA256SUMS.txt`)'
+            echo '```'
+            echo "${SHA_LINE}"
+            echo '```'
+          } > release-notes.md
+
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" dist/ChatFrame-macOS-arm64.zip dist/SHA256SUMS.txt --clobber
+          else
+            gh release create "$TAG" \
+              dist/ChatFrame-macOS-arm64.zip \
+              dist/SHA256SUMS.txt \
+              --title "ChatFrame ${TAG}" \
+              --notes-file release-notes.md \
+              --generate-notes
+          fi

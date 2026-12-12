@@ -58,13 +58,19 @@ struct ChatterApp: App {
                         NSWorkspace.shared.open(url)
                     }
                 }
+                Button("GitHub Repository") {
+                    if let url = URL(string: "https://github.com/rituraj22/ChatFrame") {
+                        NSWorkspace.shared.open(url)
+                    }
+                }
                 Button("Privacy & Data Disclosure") {
                     if let url = URL(string: "https://rituraj.xyz/chat#privacy") {
                         NSWorkspace.shared.open(url)
                     }
                 }
-                Button("Support & Feedback") {
-                    if let url = URL(string: "https://rituraj.xyz/chat#support") {
+                Divider()
+                Button("Report an Issue…") {
+                    if let url = URL(string: "https://github.com/rituraj22/ChatFrame/issues") {
                         NSWorkspace.shared.open(url)
                     }
                 }
@@ -277,9 +283,11 @@ struct ChatterApp: App {
 
         appendLink("Website", url: "https://rituraj.xyz/chat")
         credits.append(NSAttributedString(string: "  ·  ", attributes: baseAttrs))
+        appendLink("GitHub", url: "https://github.com/rituraj22/ChatFrame")
+        credits.append(NSAttributedString(string: "  ·  ", attributes: baseAttrs))
         appendLink("Privacy", url: "https://rituraj.xyz/chat#privacy")
         credits.append(NSAttributedString(string: "  ·  ", attributes: baseAttrs))
-        appendLink("Support", url: "https://rituraj.xyz/chat#support")
+        appendLink("Issues", url: "https://github.com/rituraj22/ChatFrame/issues")
 
         NSApp.orderFrontStandardAboutPanel(options: [
             .applicationName: "ChatFrame",

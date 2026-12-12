@@ -2,7 +2,21 @@
 
 An ultra-fast, native macOS Twitch chat client built in Swift, AppKit, and SwiftUI.
 
-**Website & Support:** [https://rituraj.xyz/chat](https://rituraj.xyz/chat)
+**Website:** [https://rituraj.xyz/chat](https://rituraj.xyz/chat) · **Releases:** [GitHub Releases](https://github.com/rituraj22/ChatFrame/releases/latest) · **Issues:** [GitHub Issues](https://github.com/rituraj22/ChatFrame/issues)
+
+## Install (macOS 14+ · Apple Silicon)
+
+### Homebrew (Recommended — no Gatekeeper warning)
+```bash
+brew install --cask --no-quarantine rituraj22/tap/chatframe
+```
+
+### Direct Download
+1. Download `ChatFrame-macOS-arm64.zip` from [GitHub Releases](https://github.com/rituraj22/ChatFrame/releases/latest), unzip, and move `ChatFrame.app` to `/Applications`.
+2. ChatFrame is free and open-source without Apple notarization — clear the browser quarantine attribute once:
+   ```bash
+   xattr -cr /Applications/ChatFrame.app
+   ```
 
 ## Highlights
 
