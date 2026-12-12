@@ -1,0 +1,889 @@
+import Foundation
+import os
+
+/// Snapshot of resolved emotes for O(1) lock-free lookup during message parsing and picker/autocomplete display.
+public struct ChannelEmoteSnapshot: Sendable {
+    /// Third-party global emotes (7TV, BTTV, FFZ) matched on chat text.
+    public let globalEmotes: [String: Emote]
+    /// Third-party channel emotes (7TV, BTTV, FFZ) matched on chat text.
+    public let channelEmotes: [String: Emote]
+    /// Official Twitch global emotes (for Emote Picker & `:autocomplete`).
+    public let twitchGlobalEmotes: [String: Emote]
+    /// Official Twitch channel emotes — sub/follower/bit tiers (for Emote Picker & `:autocomplete`).
+    public let twitchChannelEmotes: [String: Emote]
+
+    public init(
+        globalEmotes: [String: Emote] = [:],
+        channelEmotes: [String: Emote] = [:],
+        twitchGlobalEmotes: [String: Emote] = [:],
+        twitchChannelEmotes: [String: Emote] = [:]
+    ) {
+        self.globalEmotes = globalEmotes
+        self.channelEmotes = channelEmotes
+        self.twitchGlobalEmotes = twitchGlobalEmotes
+        self.twitchChannelEmotes = twitchChannelEmotes
+    }
+
+    @inline(__always)
+    public func lookup(_ code: String) -> Emote? {
+        channelEmotes[code] ?? globalEmotes[code]
+    }
+
+    /// All channel-specific emotes (Twitch channel + 7TV/BTTV/FFZ channel), sorted cleanly for display at the top of the picker.
+    public var pickerChannelEmotes: [Emote] {
+        var seen = Set<String>()
+        var twitchList: [Emote] = []
+        var thirdPartyList: [Emote] = []
+        twitchList.reserveCapacity(twitchChannelEmotes.count)
+        thirdPartyList.reserveCapacity(channelEmotes.count)
+
+        for emote in twitchChannelEmotes.values {
+            if seen.insert(emote.code).inserted {
+                twitchList.append(emote)
+            }
+        }
+        for emote in channelEmotes.values {
+            if seen.insert(emote.code).inserted {
+                thirdPartyList.append(emote)
+            }
+        }
+        twitchList.sort { $0.code.localizedCaseInsensitiveCompare($1.code) == .orderedAscending }
+        thirdPartyList.sort { $0.code.localizedCaseInsensitiveCompare($1.code) == .orderedAscending }
+        return twitchList + thirdPartyList
+    }
+
+    /// All global emotes (7TV/BTTV/FFZ global + Twitch global), excluding codes overridden by channel emotes.
+    public var pickerGlobalEmotes: [Emote] {
+        var seen = Set<String>(twitchChannelEmotes.keys)
+        for code in channelEmotes.keys { seen.insert(code) }
+
+        var list: [Emote] = []
+        list.reserveCapacity(globalEmotes.count + twitchGlobalEmotes.count)
+        for emote in globalEmotes.values {
+            if seen.insert(emote.code).inserted {
+                list.append(emote)
+            }
+        }
+        for emote in twitchGlobalEmotes.values {
+            if seen.insert(emote.code).inserted {
+                list.append(emote)
+            }
+        }
+        return list.sorted { $0.code.localizedCaseInsensitiveCompare($1.code) == .orderedAscending }
+    }
+
+    /// Channel-specific emotes first, followed by global emotes.
+    public var allEmotes: [Emote] {
+        pickerChannelEmotes + pickerGlobalEmotes
+    }
+
+    /// Fast autocomplete search: filters before sorting, ranking channel-specific matches ahead of global matches!
+    public func matchingEmotes(query: String, limit: Int = 10) -> [Emote] {
+        let q = query.lowercased()
+        guard !q.isEmpty else { return Array(allEmotes.prefix(limit)) }
+
+        var seen = Set<String>()
+        var channelPrefix: [Emote] = []
+        var globalPrefix: [Emote] = []
+        var channelContains: [Emote] = []
+        var globalContains: [Emote] = []
+
+        func scan(_ dict: [String: Emote], isChannel: Bool) {
+            for emote in dict.values {
+                let lower = emote.code.lowercased()
+                guard lower.contains(q), seen.insert(emote.code).inserted else { continue }
+                if lower.hasPrefix(q) {
+                    if isChannel { channelPrefix.append(emote) } else { globalPrefix.append(emote) }
+                } else {
+                    if isChannel { channelContains.append(emote) } else { globalContains.append(emote) }
+                }
+            }
+        }
+        scan(twitchChannelEmotes, isChannel: true)
+        scan(channelEmotes, isChannel: true)
+        scan(globalEmotes, isChannel: false)
+        scan(twitchGlobalEmotes, isChannel: false)
+
+        let prefixSort: (Emote, Emote) -> Bool = {
+            $0.code.count < $1.code.count || ($0.code.count == $1.code.count && $0.code.localizedCaseInsensitiveCompare($1.code) == .orderedAscending)
+        }
+        let alphaSort: (Emote, Emote) -> Bool = {
+            $0.code.localizedCaseInsensitiveCompare($1.code) == .orderedAscending
+        }
+
+        channelPrefix.sort(by: prefixSort)
+        if channelPrefix.count >= limit { return Array(channelPrefix.prefix(limit)) }
+        globalPrefix.sort(by: prefixSort)
+        let allPrefix = channelPrefix + globalPrefix
+        if allPrefix.count >= limit { return Array(allPrefix.prefix(limit)) }
+        channelContains.sort(by: alphaSort)
+        globalContains.sort(by: alphaSort)
+        return Array((allPrefix + channelContains + globalContains).prefix(limit))
+    }
+}
+
+public struct EmoteCacheStats: Sendable {
+    public let hits: Int
+    public let misses: Int
+    public let cachedCount: Int
+
+    public var hitRate: Double {
+        let total = hits + misses
+        return total > 0 ? Double(hits) / Double(total) : 1.0
+    }
+}
+
+/// Deterministic O(1) thread-safe LRU cache for decoded emote & badge media.
+/// Unlike NSCache (which non-deterministically evicts visible items under memory activity and triggers
+/// infinite reload/flicker loops), this strictly evicts ONLY the least-recently-used off-screen entries
+/// once the explicit count or byte budget is exceeded.
+final class EmoteMediaLRUCache: @unchecked Sendable {
+    private final class Node {
+        let key: String
+        var value: DecodedEmoteMedia
+        var cost: Int
+        var prev: Node?
+        var next: Node?
+
+        init(key: String, value: DecodedEmoteMedia, cost: Int) {
+            self.key = key
+            self.value = value
+            self.cost = cost
+        }
+    }
+
+    private struct State {
+        var map: [String: Node] = [:]
+        var head: Node? // Most recently used
+        var tail: Node? // Least recently used
+        var totalBytes: Int = 0
+        var hits: Int = 0
+        var misses: Int = 0
+    }
+
+    private let maxCount: Int
+    private let maxBytes: Int
+    private let lock = OSAllocatedUnfairLock(initialState: State())
+
+    init(maxCount: Int = 2400, maxBytes: Int = 140 * 1024 * 1024) {
+        self.maxCount = maxCount
+        self.maxBytes = maxBytes
+    }
+
+    func get(_ key: String) -> DecodedEmoteMedia? {
+        lock.withLock { state in
+            guard let node = state.map[key] else { return nil }
+            state.hits += 1
+            moveToHead(node, state: &state)
+            return node.value
+        }
+    }
+
+    func recordMiss() {
+        lock.withLock { $0.misses += 1 }
+    }
+
+    func set(_ value: DecodedEmoteMedia, forKey key: String) {
+        let cost = value.estimatedMemoryBytes
+        lock.withLock { state in
+            if let existing = state.map[key] {
+                state.totalBytes -= existing.cost
+                existing.value = value
+                existing.cost = cost
+                state.totalBytes += cost
+                moveToHead(existing, state: &state)
+            } else {
+                let node = Node(key: key, value: value, cost: cost)
+                state.map[key] = node
+                state.totalBytes += cost
+                insertAtHead(node, state: &state)
+            }
+
+            // Evict strictly least-recently-used entries until within count and byte budgets
+            while state.map.count > 16 && (state.map.count > maxCount || state.totalBytes > maxBytes) {
+                guard let oldest = state.tail else { break }
+                removeNode(oldest, state: &state)
+                state.map.removeValue(forKey: oldest.key)
+                state.totalBytes -= oldest.cost
+            }
+        }
+    }
+
+    func stats() -> EmoteCacheStats {
+        lock.withLock { s in
+            EmoteCacheStats(hits: s.hits, misses: s.misses, cachedCount: s.map.count)
+        }
+    }
+
+    private func insertAtHead(_ node: Node, state: inout State) {
+        node.prev = nil
+        node.next = state.head
+        state.head?.prev = node
+        state.head = node
+        if state.tail == nil {
+            state.tail = node
+        }
+    }
+
+    private func removeNode(_ node: Node, state: inout State) {
+        let prev = node.prev
+        let next = node.next
+        if let prev {
+            prev.next = next
+        } else {
+            state.head = next
+        }
+        if let next {
+            next.prev = prev
+        } else {
+            state.tail = prev
+        }
+        node.prev = nil
+        node.next = nil
+    }
+
+    private func moveToHead(_ node: Node, state: inout State) {
+        guard state.head !== node else { return }
+        removeNode(node, state: &state)
+        insertAtHead(node, state: &state)
+    }
+}
+
+/// Cooperative concurrency limiter for background image decoding (zero thread blocking).
+private actor AsyncConcurrencyLimiter {
+    private var available: Int
+    private var waiters: [CheckedContinuation<Void, Never>] = []
+
+    init(limit: Int) {
+        self.available = max(1, limit)
+    }
+
+    func acquire() async {
+        if available > 0 {
+            available -= 1
+            return
+        }
+        await withCheckedContinuation { cont in
+            waiters.append(cont)
+        }
+    }
+
+    func release() {
+        if !waiters.isEmpty {
+            let next = waiters.removeFirst()
+            next.resume()
+        } else {
+            available += 1
+        }
+    }
+}
+
+/// Manages fetching, caching, and decoding of Twitch, 7TV, BTTV, FFZ emotes and Twitch badges.
+public final class EmoteManager: @unchecked Sendable {
+    public static let shared = EmoteManager()
+
+    private let session: URLSession
+    private let mediaCache = EmoteMediaLRUCache(maxCount: 2400, maxBytes: 140 * 1024 * 1024)
+    private let stateQueue = DispatchQueue(label: "com.chatter.emotemanager.state", attributes: .concurrent)
+
+    private var globalEmotes: [String: Emote] = [:]
+    private var channelEmotes: [String: [String: Emote]] = [:] // channelLogin -> [code: Emote]
+    private var twitchGlobalEmotes: [String: Emote] = [:]
+    private var twitchChannelEmotes: [String: [String: Emote]] = [:]
+    private var globalBadges: [String: ChatBadge] = [:]        // "setID/version" -> ChatBadge
+    private var channelBadges: [String: [String: ChatBadge]] = [:]
+
+    private var loadedChannels: Set<String> = []
+    private var inFlightChannelTasks: [String: Task<Void, Never>] = [:]
+    private var globalsLoaded = false
+    private var inFlightGlobalsTask: Task<Void, Never>?
+
+    private var inFlightMedia: [String: [(@Sendable (DecodedEmoteMedia?) -> Void)]] = [:]
+    /// Concrete struct wrapper prevents Swift's generic `inout` reabstraction thunk accumulation
+    /// when storing a function type directly as `OSAllocatedUnfairLock<State>`'s `State`.
+    private struct MediaLoadedCallbackState: Sendable {
+        var handler: (@Sendable (String) -> Void)?
+    }
+
+    /// Negative cache for failed/404 CDN assets so we never hammer retries or flicker on broken URLs.
+    private var failedMediaUntil: [String: Date] = [:]
+    private let callbackLock = OSAllocatedUnfairLock(initialState: MediaLoadedCallbackState())
+    private let decodeLimiter = AsyncConcurrencyLimiter(limit: 8)
+
+    private static let maxJSONBytes = 8 * 1024 * 1024
+    private static let maxMediaBytes = 12 * 1024 * 1024
+
+    public var onMediaLoaded: (@Sendable (String) -> Void)? {
+        get { callbackLock.withLock { $0.handler } }
+        set { callbackLock.withLock { $0.handler = newValue } }
+    }
+
+    public init() {
+        let config = URLSessionConfiguration.default
+        config.urlCache = URLCache(memoryCapacity: 32 * 1024 * 1024, diskCapacity: 128 * 1024 * 1024)
+        config.requestCachePolicy = .returnCacheDataElseLoad
+        config.timeoutIntervalForRequest = 12
+        config.timeoutIntervalForResource = 25
+        self.session = URLSession(configuration: config)
+    }
+
+    // MARK: - Synchronous Fast Lookups (Thread-safe concurrent reads)
+
+    public func snapshot(for channel: String) -> ChannelEmoteSnapshot {
+        let key = channel.lowercased()
+        return stateQueue.sync {
+            ChannelEmoteSnapshot(
+                globalEmotes: globalEmotes,
+                channelEmotes: channelEmotes[key] ?? [:],
+                twitchGlobalEmotes: twitchGlobalEmotes,
+                twitchChannelEmotes: twitchChannelEmotes[key] ?? [:]
+            )
+        }
+    }
+
+    public func badge(for ref: BadgeReference, channel: String) -> ChatBadge? {
+        let key = channel.lowercased()
+        return stateQueue.sync {
+            channelBadges[key]?[ref.key] ?? globalBadges[ref.key]
+        }
+    }
+
+    public func cachedMedia(forKey key: String) -> DecodedEmoteMedia? {
+        mediaCache.get(key)
+    }
+
+    public func cacheStats() -> EmoteCacheStats {
+        mediaCache.stats()
+    }
+
+    /// Requests decoded media for an emote or badge URL. Returns immediately if cached, or fetches & decodes asynchronously.
+    public func loadMedia(key: String, url: URL, maxPixelSize: Int = 72, completion: (@Sendable (DecodedEmoteMedia?) -> Void)? = nil) {
+        guard SafeURL.isHTTPOrHTTPS(url) else {
+            completion?(nil)
+            return
+        }
+        if let existing = mediaCache.get(key) {
+            completion?(existing)
+            return
+        }
+
+        var shouldStartFetch = false
+        var isNegativelyCached = false
+        var hitDuringLock: DecodedEmoteMedia?
+        let now = Date()
+        stateQueue.sync(flags: .barrier) {
+            // Re-check cache inside barrier to avoid TOCTOU double-fetches.
+            if let existing = self.mediaCache.get(key) {
+                hitDuringLock = existing
+                return
+            }
+            if let expiry = self.failedMediaUntil[key] {
+                if expiry > now {
+                    isNegativelyCached = true
+                    return
+                } else {
+                    self.failedMediaUntil.removeValue(forKey: key)
+                }
+            }
+            if self.inFlightMedia[key] != nil {
+                if let completion {
+                    self.inFlightMedia[key]?.append(completion)
+                }
+            } else {
+                self.inFlightMedia[key] = completion.map { [$0] } ?? []
+                shouldStartFetch = true
+            }
+        }
+
+        if let hitDuringLock {
+            completion?(hitDuringLock)
+            return
+        }
+        if isNegativelyCached {
+            completion?(nil)
+            return
+        }
+
+        guard shouldStartFetch else { return }
+        mediaCache.recordMiss()
+
+        Task.detached(priority: .userInitiated) { [weak self] in
+            guard let self else { return }
+            var decoded: DecodedEmoteMedia?
+            do {
+                let (data, response) = try await self.session.data(from: url)
+                if let http = response as? HTTPURLResponse,
+                   (200..<300).contains(http.statusCode),
+                   data.count <= Self.maxMediaBytes {
+                    await self.decodeLimiter.acquire()
+                    decoded = AnimatedImageDecoder.decode(data: data, maxPixelSize: maxPixelSize)
+                    await self.decodeLimiter.release()
+                }
+            } catch {
+                decoded = nil
+            }
+
+            if let decoded {
+                self.mediaCache.set(decoded, forKey: key)
+            }
+
+            var callbacks: [(@Sendable (DecodedEmoteMedia?) -> Void)] = []
+            self.stateQueue.sync(flags: .barrier) {
+                callbacks = self.inFlightMedia.removeValue(forKey: key) ?? []
+                if decoded == nil {
+                    if self.failedMediaUntil.count > 1024 {
+                        let cutoff = Date()
+                        self.failedMediaUntil = self.failedMediaUntil.filter { $0.value > cutoff }
+                    }
+                    self.failedMediaUntil[key] = Date().addingTimeInterval(120)
+                } else {
+                    self.failedMediaUntil.removeValue(forKey: key)
+                }
+            }
+
+            for cb in callbacks {
+                cb(decoded)
+            }
+            if decoded != nil {
+                let handler = self.callbackLock.withLock { $0.handler }
+                handler?(key)
+            }
+        }
+    }
+
+    /// Creates a Twitch emote object from an IRCv3 emote ID, returning `nil` for invalid/untrusted IDs.
+    public static func twitchEmote(id: String, code: String) -> Emote? {
+        guard TwitchChannel.isValidEmoteID(id),
+              let encodedID = SafeURL.encodePathSegment(id),
+              let url = URL(string: "https://static-cdn.jtvnw.net/emoticons/v2/\(encodedID)/default/dark/2.0") else {
+            return nil
+        }
+        let hiRes = URL(string: "https://static-cdn.jtvnw.net/emoticons/v2/\(encodedID)/default/dark/3.0")
+        return Emote(
+            id: id,
+            code: code,
+            provider: .twitch,
+            imageURL: url,
+            highResURL: hiRes,
+            isAnimated: false,
+            isZeroWidth: false,
+            isGlobal: true
+        )
+    }
+
+    // MARK: - Global Emote & Badge Loading
+
+    public func loadGlobalsIfNeeded() async {
+        // Coalesce concurrent callers onto a single in-flight Task so nobody reads an empty map mid-fetch.
+        let taskToAwait: Task<Void, Never>? = stateQueue.sync(flags: .barrier) { () -> Task<Void, Never>? in
+            if self.globalsLoaded { return nil }
+            if let existing = self.inFlightGlobalsTask { return existing }
+            let task = Task { [weak self] in
+                guard let self else { return }
+                async let sevenTV = self.fetch7TVGlobalEmotes()
+                async let bttv = self.fetchBTTVGlobalEmotes()
+                async let ffz = self.fetchFFZGlobalEmotes()
+                async let twitchGlobal = self.fetchIVRTwitchGlobalEmotes()
+                async let badges = self.fetchIVRGlobalBadges()
+
+                let (stvList, bttvList, ffzList, twitchGlobalList, badgeDict) = await (sevenTV, bttv, ffz, twitchGlobal, badges)
+                let loadedAny = !stvList.isEmpty || !bttvList.isEmpty || !ffzList.isEmpty || !twitchGlobalList.isEmpty || !badgeDict.isEmpty
+
+                self.stateQueue.sync(flags: .barrier) {
+                    // Precedence: 7TV > BTTV > FFZ (standard Chatterino feel)
+                    for emote in ffzList { self.globalEmotes[emote.code] = emote }
+                    for emote in bttvList { self.globalEmotes[emote.code] = emote }
+                    for emote in stvList { self.globalEmotes[emote.code] = emote }
+                    for emote in twitchGlobalList { self.twitchGlobalEmotes[emote.code] = emote }
+                    for (k, v) in badgeDict { self.globalBadges[k] = v }
+                    if loadedAny {
+                        self.globalsLoaded = true
+                    }
+                    self.inFlightGlobalsTask = nil
+                }
+            }
+            self.inFlightGlobalsTask = task
+            return task
+        }
+        await taskToAwait?.value
+    }
+
+    /// Loads channel-specific Twitch, 7TV, BTTV, FFZ emotes and Twitch channel badges using roomID.
+    public func loadChannelResources(channel: String, roomID: String) async {
+        let key = TwitchChannel.normalize(channel)
+        guard !key.isEmpty, TwitchChannel.isValidRoomID(roomID) else { return }
+        let loadKey = "\(key):\(roomID)"
+
+        let taskToAwait: Task<Void, Never>? = stateQueue.sync(flags: .barrier) { () -> Task<Void, Never>? in
+            if self.loadedChannels.contains(loadKey) { return nil }
+            if let existing = self.inFlightChannelTasks[loadKey] { return existing }
+            let task = Task { [weak self] in
+                guard let self else { return }
+                async let sevenTV = self.fetch7TVChannelEmotes(roomID: roomID)
+                async let bttv = self.fetchBTTVChannelEmotes(roomID: roomID)
+                async let ffz = self.fetchFFZChannelEmotes(roomID: roomID)
+                async let twitchCh = self.fetchIVRTwitchChannelEmotes(channel: key)
+                async let badges = self.fetchIVRChannelBadges(roomID: roomID)
+
+                let (stvList, bttvList, ffzList, twitchList, badgeDict) = await (sevenTV, bttv, ffz, twitchCh, badges)
+                let loadedAny = !stvList.isEmpty || !bttvList.isEmpty || !ffzList.isEmpty || !twitchList.isEmpty || !badgeDict.isEmpty
+
+                self.stateQueue.sync(flags: .barrier) {
+                    var dict = self.channelEmotes[key] ?? [:]
+                    for emote in ffzList { dict[emote.code] = emote }
+                    for emote in bttvList { dict[emote.code] = emote }
+                    for emote in stvList { dict[emote.code] = emote }
+                    self.channelEmotes[key] = dict
+
+                    if !twitchList.isEmpty {
+                        var tDict = self.twitchChannelEmotes[key] ?? [:]
+                        for emote in twitchList { tDict[emote.code] = emote }
+                        self.twitchChannelEmotes[key] = tDict
+                    }
+
+                    if !badgeDict.isEmpty {
+                        var chBadges = self.channelBadges[key] ?? [:]
+                        for (bk, bv) in badgeDict { chBadges[bk] = bv }
+                        self.channelBadges[key] = chBadges
+                    }
+
+                    if loadedAny {
+                        self.loadedChannels.insert(loadKey)
+                    }
+                    self.inFlightChannelTasks.removeValue(forKey: loadKey)
+                }
+            }
+            self.inFlightChannelTasks[loadKey] = task
+            return task
+        }
+        await taskToAwait?.value
+    }
+
+    // MARK: - 7TV v3 API
+
+    private func fetch7TVGlobalEmotes() async -> [Emote] {
+        guard let url = URL(string: "https://7tv.io/v3/emote-sets/global") else { return [] }
+        guard let data = await fetchData(url) else { return [] }
+        return parse7TVEmoteSet(data: data, isGlobal: true)
+    }
+
+    private func fetch7TVChannelEmotes(roomID: String) async -> [Emote] {
+        guard let url = URL(string: "https://7tv.io/v3/users/twitch/\(roomID)") else { return [] }
+        guard let data = await fetchData(url) else { return [] }
+        guard let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let emoteSet = root["emote_set"] as? [String: Any],
+              let emotesArray = emoteSet["emotes"] as? [[String: Any]] else {
+            return []
+        }
+        return parse7TVEmoteList(emotesArray, isGlobal: false)
+    }
+
+    private func parse7TVEmoteSet(data: Data, isGlobal: Bool) -> [Emote] {
+        guard let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let emotesArray = root["emotes"] as? [[String: Any]] else {
+            return []
+        }
+        return parse7TVEmoteList(emotesArray, isGlobal: isGlobal)
+    }
+
+    private func parse7TVEmoteList(_ items: [[String: Any]], isGlobal: Bool) -> [Emote] {
+        var result: [Emote] = []
+        result.reserveCapacity(items.count)
+
+        for item in items {
+            guard let id = item["id"] as? String,
+                  let name = item["name"] as? String else { continue }
+            let flags = item["flags"] as? Int ?? 0
+            let dataObj = item["data"] as? [String: Any]
+            let dataFlags = dataObj?["flags"] as? Int ?? 0
+            let isZeroWidth = ((flags | dataFlags) & 256) != 0
+            let isAnimated = dataObj?["animated"] as? Bool ?? false
+
+            var aspectRatio = 1.0
+            var hostURL = "https://cdn.7tv.app/emote/\(id)"
+            var fileName = "2x.webp"
+            var hiFileName: String? = nil
+
+            if let host = dataObj?["host"] as? [String: Any],
+               let rawHostURL = host["url"] as? String {
+                hostURL = rawHostURL.hasPrefix("//") ? "https:\(rawHostURL)" : rawHostURL
+                if let files = host["files"] as? [[String: Any]] {
+                    let webp2x = files.first { ($0["name"] as? String) == "2x.webp" }
+                        ?? files.first { ($0["name"] as? String) == "2x.gif" }
+                        ?? files.first { ($0["name"] as? String) == "1x.webp" }
+                        ?? files.first
+                    if let chosen = webp2x, let chosenName = chosen["name"] as? String {
+                        fileName = chosenName
+                        let w = chosen["width"] as? Double ?? 28
+                        let h = chosen["height"] as? Double ?? 28
+                        if h > 0 { aspectRatio = w / h }
+                    }
+                    let hiChoice = files.first { ($0["name"] as? String) == "3x.webp" }
+                        ?? files.first { ($0["name"] as? String) == "4x.webp" }
+                        ?? files.first { ($0["name"] as? String) == "3x.gif" }
+                    hiFileName = (hiChoice?["name"] as? String) ?? fileName
+                }
+            }
+
+            guard let url = SafeURL.httpsURL(from: "\(hostURL)/\(fileName)") else { continue }
+            let hiURL = SafeURL.httpsURL(from: "\(hostURL)/\(hiFileName ?? fileName)")
+
+            result.append(Emote(
+                id: id,
+                code: name,
+                provider: .sevenTV,
+                imageURL: url,
+                highResURL: hiURL,
+                isAnimated: isAnimated,
+                isZeroWidth: isZeroWidth,
+                isGlobal: isGlobal,
+                aspectRatio: aspectRatio
+            ))
+        }
+        return result
+    }
+
+    // MARK: - BTTV v3 API
+
+    private func fetchBTTVGlobalEmotes() async -> [Emote] {
+        guard let url = URL(string: "https://api.betterttv.net/3/cached/emotes/global") else { return [] }
+        guard let data = await fetchData(url),
+              let items = try? JSONSerialization.jsonObject(with: data) as? [[String: Any]] else {
+            return []
+        }
+        return parseBTTVList(items, isGlobal: true)
+    }
+
+    private func fetchBTTVChannelEmotes(roomID: String) async -> [Emote] {
+        guard let url = URL(string: "https://api.betterttv.net/3/cached/users/twitch/\(roomID)") else { return [] }
+        guard let data = await fetchData(url),
+              let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+            return []
+        }
+        var emotes: [Emote] = []
+        if let channel = root["channelEmotes"] as? [[String: Any]] {
+            emotes.append(contentsOf: parseBTTVList(channel, isGlobal: false))
+        }
+        if let shared = root["sharedEmotes"] as? [[String: Any]] {
+            emotes.append(contentsOf: parseBTTVList(shared, isGlobal: false))
+        }
+        return emotes
+    }
+
+    private func parseBTTVList(_ items: [[String: Any]], isGlobal: Bool) -> [Emote] {
+        var result: [Emote] = []
+        result.reserveCapacity(items.count)
+        for item in items {
+            guard let id = item["id"] as? String,
+                  TwitchChannel.isValidEmoteID(id),
+                  let code = item["code"] as? String else { continue }
+            let animated = item["animated"] as? Bool ?? ((item["imageType"] as? String) == "gif")
+            guard let encodedID = SafeURL.encodePathSegment(id),
+                  let url = URL(string: "https://cdn.betterttv.net/emote/\(encodedID)/2x.webp"),
+                  let hiURL = URL(string: "https://cdn.betterttv.net/emote/\(encodedID)/3x.webp") else { continue }
+            result.append(Emote(
+                id: id,
+                code: code,
+                provider: .bttv,
+                imageURL: url,
+                highResURL: hiURL,
+                isAnimated: animated,
+                isZeroWidth: false,
+                isGlobal: isGlobal
+            ))
+        }
+        return result
+    }
+
+    // MARK: - FFZ v1 API
+
+    private func fetchFFZGlobalEmotes() async -> [Emote] {
+        guard let url = URL(string: "https://api.frankerfacez.com/v1/set/global") else { return [] }
+        guard let data = await fetchData(url),
+              let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let defaultSets = root["default_sets"] as? [Int],
+              let sets = root["sets"] as? [String: Any] else {
+            return []
+        }
+        var emotes: [Emote] = []
+        for setID in defaultSets {
+            if let setObj = sets["\(setID)"] as? [String: Any],
+               let emoticons = setObj["emoticons"] as? [[String: Any]] {
+                emotes.append(contentsOf: parseFFZList(emoticons, isGlobal: true))
+            }
+        }
+        return emotes
+    }
+
+    private func fetchFFZChannelEmotes(roomID: String) async -> [Emote] {
+        guard let url = URL(string: "https://api.frankerfacez.com/v1/room/id/\(roomID)") else { return [] }
+        guard let data = await fetchData(url),
+              let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let sets = root["sets"] as? [String: Any] else {
+            return []
+        }
+        var emotes: [Emote] = []
+        for (_, value) in sets {
+            if let setObj = value as? [String: Any],
+               let emoticons = setObj["emoticons"] as? [[String: Any]] {
+                emotes.append(contentsOf: parseFFZList(emoticons, isGlobal: false))
+            }
+        }
+        return emotes
+    }
+
+    private func parseFFZList(_ items: [[String: Any]], isGlobal: Bool) -> [Emote] {
+        var result: [Emote] = []
+        for item in items {
+            guard let idNum = item["id"] as? Int,
+                  let name = item["name"] as? String else { continue }
+            let animatedURLs = item["animated"] as? [String: String]
+            let isAnimated = animatedURLs?.isEmpty == false
+            let urls = (isAnimated ? animatedURLs : nil) ?? (item["urls"] as? [String: String]) ?? [:]
+            guard let rawURL = urls["2"] ?? urls["4"] ?? urls["1"],
+                  let url = SafeURL.httpsURL(from: rawURL) else { continue }
+            let w = item["width"] as? Double ?? 28
+            let h = item["height"] as? Double ?? 28
+            let ratio = h > 0 ? w / h : 1.0
+            result.append(Emote(
+                id: "\(idNum)",
+                code: name,
+                provider: .ffz,
+                imageURL: url,
+                isAnimated: isAnimated,
+                isZeroWidth: false,
+                isGlobal: isGlobal,
+                aspectRatio: ratio
+            ))
+        }
+        return result
+    }
+
+    // MARK: - IVR Twitch Channel & Global Emotes API
+
+    private func fetchIVRTwitchChannelEmotes(channel: String) async -> [Emote] {
+        guard let clean = TwitchChannel.validLogin(channel),
+              let encoded = SafeURL.encodePathSegment(clean),
+              let url = URL(string: "https://api.ivr.fi/v2/twitch/emotes/channel/\(encoded)") else { return [] }
+        guard let data = await fetchData(url) else { return [] }
+        return Self.parseIVRTwitchChannelEmotes(data: data)
+    }
+
+    private func fetchIVRTwitchGlobalEmotes() async -> [Emote] {
+        guard let url = URL(string: "https://api.ivr.fi/v2/twitch/emotes/sets?set_id=0") else { return [] }
+        guard let data = await fetchData(url) else { return [] }
+        return Self.parseIVRTwitchEmoteSets(data: data, isGlobal: true)
+    }
+
+    public static func parseIVRTwitchChannelEmotes(data: Data) -> [Emote] {
+        guard let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return [] }
+        var rawItems: [[String: Any]] = []
+        if let local = root["localEmotes"] as? [[String: Any]] {
+            rawItems.append(contentsOf: local)
+        }
+        if let subProducts = root["subProducts"] as? [[String: Any]] {
+            for prod in subProducts {
+                if let emotes = prod["emotes"] as? [[String: Any]] {
+                    rawItems.append(contentsOf: emotes)
+                }
+            }
+        }
+        if let bits = root["bitEmotes"] as? [[String: Any]] {
+            rawItems.append(contentsOf: bits)
+        }
+        return parseIVRTwitchEmoteArray(rawItems, isGlobal: false)
+    }
+
+    public static func parseIVRTwitchEmoteSets(data: Data, isGlobal: Bool) -> [Emote] {
+        guard let sets = try? JSONSerialization.jsonObject(with: data) as? [[String: Any]] else { return [] }
+        var rawItems: [[String: Any]] = []
+        for setObj in sets {
+            if let list = setObj["emoteList"] as? [[String: Any]] {
+                rawItems.append(contentsOf: list)
+            }
+        }
+        return parseIVRTwitchEmoteArray(rawItems, isGlobal: isGlobal)
+    }
+
+    private static func parseIVRTwitchEmoteArray(_ items: [[String: Any]], isGlobal: Bool) -> [Emote] {
+        var seen = Set<String>()
+        var result: [Emote] = []
+        result.reserveCapacity(items.count)
+        for item in items {
+            guard let id = item["id"] as? String,
+                  TwitchChannel.isValidEmoteID(id),
+                  let code = item["code"] as? String,
+                  seen.insert(code).inserted,
+                  let encodedID = SafeURL.encodePathSegment(id),
+                  let url = URL(string: "https://static-cdn.jtvnw.net/emoticons/v2/\(encodedID)/default/dark/2.0") else {
+                continue
+            }
+            let hiURL = URL(string: "https://static-cdn.jtvnw.net/emoticons/v2/\(encodedID)/default/dark/3.0")
+            let assetType = (item["assetType"] as? String)?.uppercased() ?? ""
+            let isAnimated = (assetType == "ANIMATED")
+            result.append(Emote(
+                id: id,
+                code: code,
+                provider: .twitch,
+                imageURL: url,
+                highResURL: hiURL,
+                isAnimated: isAnimated,
+                isZeroWidth: false,
+                isGlobal: isGlobal
+            ))
+        }
+        return result
+    }
+
+    // MARK: - IVR Twitch Badges API
+
+    private func fetchIVRGlobalBadges() async -> [String: ChatBadge] {
+        guard let url = URL(string: "https://api.ivr.fi/v2/twitch/badges/global") else { return [:] }
+        guard let data = await fetchData(url) else { return [:] }
+        return parseIVRBadges(data: data)
+    }
+
+    private func fetchIVRChannelBadges(roomID: String) async -> [String: ChatBadge] {
+        guard let url = URL(string: "https://api.ivr.fi/v2/twitch/badges/channel?id=\(roomID)") else { return [:] }
+        guard let data = await fetchData(url) else { return [:] }
+        return parseIVRBadges(data: data)
+    }
+
+    private func parseIVRBadges(data: Data) -> [String: ChatBadge] {
+        guard let sets = try? JSONSerialization.jsonObject(with: data) as? [[String: Any]] else {
+            return [:]
+        }
+        var dict: [String: ChatBadge] = [:]
+        for set in sets {
+            guard let setID = set["set_id"] as? String,
+                  let versions = set["versions"] as? [[String: Any]] else { continue }
+            for v in versions {
+                guard let versionID = v["id"] as? String,
+                      let imgStr = (v["image_url_2x"] as? String) ?? (v["image_url_1x"] as? String),
+                      let imgURL = SafeURL.httpsURL(from: imgStr) else { continue }
+                let title = (v["title"] as? String) ?? setID
+                let badge = ChatBadge(setID: setID, version: versionID, title: title, imageURL: imgURL)
+                dict[badge.id] = badge
+            }
+        }
+        return dict
+    }
+
+    private func fetchData(_ url: URL) async -> Data? {
+        var req = URLRequest(url: url)
+        // Always respect HTTP caching headers for dynamic emote/badge catalog JSON rather than serving stale cache forever.
+        req.cachePolicy = .useProtocolCachePolicy
+        req.setValue("ChatFrame-macOS/1.0", forHTTPHeaderField: "User-Agent")
+        do {
+            let (data, response) = try await session.data(for: req)
+            if let http = response as? HTTPURLResponse,
+               (200..<300).contains(http.statusCode),
+               data.count <= Self.maxJSONBytes {
+                return data
+            }
+            return nil
+        } catch {
+            return nil
+        }
+    }
+}
