@@ -883,7 +883,7 @@ private struct UserCardMessageBodyView: NSViewRepresentable {
 
 private final class EmoteHistoryTextView: NSTextView {
     var lastRenderKey: String = ""
-    var currentPalette: ThemePalette = ThemeID.obsidian.palette
+    var currentPalette: ThemePalette = ThemeID.dark.palette
     private var activeEmoteBindings: [(layer: AnimatedEmoteLayer, range: NSRange)] = []
     private var tooltipTrackingArea: NSTrackingArea?
     private var needsSync = false

@@ -159,24 +159,34 @@ private func hslToRGB(h: Double, s: Double, l: Double, a: Double) -> RGBColor {
 }
 
 public enum ThemeID: String, Codable, CaseIterable, Identifiable, Sendable {
-    case obsidian
+    case dark
     case graphite
-    case twitchMidnight
-    case paperLight
+    case ocean
+    case forest
+    case light
+    case sand
 
     public var id: String { rawValue }
 
     public var displayName: String {
         switch self {
-        case .obsidian: return "Obsidian"
-        case .graphite: return "macOS Graphite"
-        case .twitchMidnight: return "Twitch Midnight"
-        case .paperLight: return "Paper Light"
+        case .dark: return "Dark"
+        case .graphite: return "Graphite"
+        case .ocean: return "Ocean"
+        case .forest: return "Forest"
+        case .light: return "Light"
+        case .sand: return "Sand"
         }
     }
 
-    private static let obsidianPalette = ThemePalette(
-        id: .obsidian,
+    public init(from decoder: Decoder) throws {
+        let raw = try decoder.singleValueContainer().decode(String.self)
+        self = ThemeID(rawValue: raw) ?? .dark
+    }
+
+    /// True near-black dark with signature Twitch violet accent.
+    private static let darkPalette = ThemePalette(
+        id: .dark,
         isDark: true,
         windowBackground: RGBColor(hex: "#0D0E11"),
         surfaceBackground: RGBColor(hex: "#13151A"),
@@ -197,6 +207,7 @@ public enum ThemeID: String, Codable, CaseIterable, Identifiable, Sendable {
         deletedText: RGBColor(hex: "#585E6C")
     )
 
+    /// Native macOS soft charcoal with crisp Apple electric-blue accent.
     private static let graphitePalette = ThemePalette(
         id: .graphite,
         isDark: true,
@@ -210,39 +221,64 @@ public enum ThemeID: String, Codable, CaseIterable, Identifiable, Sendable {
         primaryText: RGBColor(hex: "#F2F2F7"),
         secondaryText: RGBColor(hex: "#AEAEB2"),
         timestampText: RGBColor(hex: "#7C7C82"),
-        accent: RGBColor(hex: "#A855F7"),
+        accent: RGBColor(hex: "#0A84FF"),
         link: RGBColor(hex: "#64D2FF"),
-        mentionBackground: RGBColor(hex: "#FF375F", alpha: 0.20),
+        mentionBackground: RGBColor(hex: "#0A84FF", alpha: 0.22),
         firstMessageBackground: RGBColor(hex: "#30D158", alpha: 0.16),
         subBackground: RGBColor(hex: "#BF5AF2", alpha: 0.18),
-        announcementBackground: RGBColor(hex: "#0A84FF", alpha: 0.18),
+        announcementBackground: RGBColor(hex: "#64D2FF", alpha: 0.16),
         deletedText: RGBColor(hex: "#68686E")
     )
 
-    private static let twitchMidnightPalette = ThemePalette(
-        id: .twitchMidnight,
+    /// Deep twilight abyssal navy with luminous electric-cyan accent.
+    private static let oceanPalette = ThemePalette(
+        id: .ocean,
         isDark: true,
-        windowBackground: RGBColor(hex: "#0E0E10"),
-        surfaceBackground: RGBColor(hex: "#18181B"),
-        elevatedSurface: RGBColor(hex: "#1F1F23"),
-        chatBackground: RGBColor(hex: "#141418"),
-        alternatingRow: RGBColor(hex: "#19191F"),
-        hoverRow: RGBColor(hex: "#23232B"),
-        border: RGBColor(hex: "#2C2C35"),
-        primaryText: RGBColor(hex: "#EFEFF1"),
-        secondaryText: RGBColor(hex: "#ADADB8"),
-        timestampText: RGBColor(hex: "#72727F"),
-        accent: RGBColor(hex: "#9147FF"),
-        link: RGBColor(hex: "#BF94FF"),
-        mentionBackground: RGBColor(hex: "#9147FF", alpha: 0.24),
-        firstMessageBackground: RGBColor(hex: "#00C7AC", alpha: 0.16),
-        subBackground: RGBColor(hex: "#9147FF", alpha: 0.22),
-        announcementBackground: RGBColor(hex: "#38BDF8", alpha: 0.18),
-        deletedText: RGBColor(hex: "#636370")
+        windowBackground: RGBColor(hex: "#09111E"),
+        surfaceBackground: RGBColor(hex: "#0F1B2D"),
+        elevatedSurface: RGBColor(hex: "#172740"),
+        chatBackground: RGBColor(hex: "#0C1524"),
+        alternatingRow: RGBColor(hex: "#111E33"),
+        hoverRow: RGBColor(hex: "#192B47"),
+        border: RGBColor(hex: "#233A5C"),
+        primaryText: RGBColor(hex: "#E6F1FF"),
+        secondaryText: RGBColor(hex: "#8FA8C8"),
+        timestampText: RGBColor(hex: "#5A7699"),
+        accent: RGBColor(hex: "#22D3EE"),
+        link: RGBColor(hex: "#38BDF8"),
+        mentionBackground: RGBColor(hex: "#22D3EE", alpha: 0.20),
+        firstMessageBackground: RGBColor(hex: "#2DD4BF", alpha: 0.17),
+        subBackground: RGBColor(hex: "#6366F1", alpha: 0.22),
+        announcementBackground: RGBColor(hex: "#38BDF8", alpha: 0.20),
+        deletedText: RGBColor(hex: "#4F6785")
     )
 
-    private static let paperLightPalette = ThemePalette(
-        id: .paperLight,
+    /// Deep botanical pine-evergreen dark with vibrant emerald accent.
+    private static let forestPalette = ThemePalette(
+        id: .forest,
+        isDark: true,
+        windowBackground: RGBColor(hex: "#0A130F"),
+        surfaceBackground: RGBColor(hex: "#101E18"),
+        elevatedSurface: RGBColor(hex: "#182C23"),
+        chatBackground: RGBColor(hex: "#0D1712"),
+        alternatingRow: RGBColor(hex: "#12211A"),
+        hoverRow: RGBColor(hex: "#1A3026"),
+        border: RGBColor(hex: "#244034"),
+        primaryText: RGBColor(hex: "#E8F4ED"),
+        secondaryText: RGBColor(hex: "#93B3A1"),
+        timestampText: RGBColor(hex: "#5D7D6B"),
+        accent: RGBColor(hex: "#34D399"),
+        link: RGBColor(hex: "#5EEAD4"),
+        mentionBackground: RGBColor(hex: "#34D399", alpha: 0.20),
+        firstMessageBackground: RGBColor(hex: "#A3E635", alpha: 0.16),
+        subBackground: RGBColor(hex: "#14B8A6", alpha: 0.20),
+        announcementBackground: RGBColor(hex: "#38BDF8", alpha: 0.17),
+        deletedText: RGBColor(hex: "#526E5F")
+    )
+
+    /// Crisp Apple daylight white with royal violet accent.
+    private static let lightPalette = ThemePalette(
+        id: .light,
         isDark: false,
         windowBackground: RGBColor(hex: "#F5F5F7"),
         surfaceBackground: RGBColor(hex: "#FFFFFF"),
@@ -254,21 +290,46 @@ public enum ThemeID: String, Codable, CaseIterable, Identifiable, Sendable {
         primaryText: RGBColor(hex: "#1C1C1E"),
         secondaryText: RGBColor(hex: "#636366"),
         timestampText: RGBColor(hex: "#8E8E93"),
-        accent: RGBColor(hex: "#772CE8"),
+        accent: RGBColor(hex: "#7C3AED"),
         link: RGBColor(hex: "#0066CC"),
-        mentionBackground: RGBColor(hex: "#772CE8", alpha: 0.12),
+        mentionBackground: RGBColor(hex: "#7C3AED", alpha: 0.12),
         firstMessageBackground: RGBColor(hex: "#10B981", alpha: 0.13),
-        subBackground: RGBColor(hex: "#772CE8", alpha: 0.12),
+        subBackground: RGBColor(hex: "#7C3AED", alpha: 0.12),
         announcementBackground: RGBColor(hex: "#007AFF", alpha: 0.12),
         deletedText: RGBColor(hex: "#AEAEB2")
     )
 
+    /// Warm sunlit parchment cream with terracotta amber accent (zero harsh white glare).
+    private static let sandPalette = ThemePalette(
+        id: .sand,
+        isDark: false,
+        windowBackground: RGBColor(hex: "#EFE8DC"),
+        surfaceBackground: RGBColor(hex: "#F7F2E8"),
+        elevatedSurface: RGBColor(hex: "#E8DFCF"),
+        chatBackground: RGBColor(hex: "#FBF8F1"),
+        alternatingRow: RGBColor(hex: "#F4EFE4"),
+        hoverRow: RGBColor(hex: "#ECE4D5"),
+        border: RGBColor(hex: "#DCD2C0"),
+        primaryText: RGBColor(hex: "#2B241D"),
+        secondaryText: RGBColor(hex: "#6E6254"),
+        timestampText: RGBColor(hex: "#968775"),
+        accent: RGBColor(hex: "#D96B27"),
+        link: RGBColor(hex: "#1D6FA5"),
+        mentionBackground: RGBColor(hex: "#D96B27", alpha: 0.14),
+        firstMessageBackground: RGBColor(hex: "#2D936C", alpha: 0.14),
+        subBackground: RGBColor(hex: "#B85D19", alpha: 0.13),
+        announcementBackground: RGBColor(hex: "#2B7A9E", alpha: 0.13),
+        deletedText: RGBColor(hex: "#B3A694")
+    )
+
     public var palette: ThemePalette {
         switch self {
-        case .obsidian: return Self.obsidianPalette
+        case .dark: return Self.darkPalette
         case .graphite: return Self.graphitePalette
-        case .twitchMidnight: return Self.twitchMidnightPalette
-        case .paperLight: return Self.paperLightPalette
+        case .ocean: return Self.oceanPalette
+        case .forest: return Self.forestPalette
+        case .light: return Self.lightPalette
+        case .sand: return Self.sandPalette
         }
     }
 }

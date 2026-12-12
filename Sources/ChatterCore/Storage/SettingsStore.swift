@@ -3,7 +3,7 @@ import Combine
 
 public struct AppSettings: Codable, Equatable, Sendable {
     // Appearance
-    public var theme: ThemeID = .obsidian
+    public var theme: ThemeID = .dark
     public var fontStyle: ChatFontStyle = .system
     public var fontSize: Double = 13.5
     public var density: ChatDensity = .cozy

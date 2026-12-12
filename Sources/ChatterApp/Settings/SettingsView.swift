@@ -170,16 +170,36 @@ public struct SettingsView: View {
                         settingsStore.settings.theme = theme
                     } label: {
                         HStack(spacing: 10) {
-                            RoundedRectangle(cornerRadius: 6)
-                                .fill(Color(rgb: p.chatBackground))
-                                .frame(width: 34, height: 26)
-                                .overlay(
-                                    HStack(spacing: 3) {
-                                        Circle().fill(Color(rgb: p.accent)).frame(width: 7, height: 7)
-                                        RoundedRectangle(cornerRadius: 1).fill(Color(rgb: p.primaryText)).frame(width: 14, height: 3)
+                            VStack(spacing: 0) {
+                                Rectangle()
+                                    .fill(Color(rgb: p.surfaceBackground))
+                                    .frame(height: 8)
+                                    .overlay(alignment: .leading) {
+                                        HStack(spacing: 2.5) {
+                                            Circle().fill(Color(rgb: p.accent)).frame(width: 4, height: 4)
+                                            RoundedRectangle(cornerRadius: 1).fill(Color(rgb: p.secondaryText)).frame(width: 10, height: 2)
+                                        }
+                                        .padding(.leading, 4)
                                     }
-                                )
-                                .overlay(RoundedRectangle(cornerRadius: 6).stroke(Color(rgb: p.border), lineWidth: 1))
+                                Rectangle()
+                                    .fill(Color(rgb: p.chatBackground))
+                                    .overlay(alignment: .leading) {
+                                        VStack(alignment: .leading, spacing: 3) {
+                                            HStack(spacing: 3) {
+                                                RoundedRectangle(cornerRadius: 1).fill(Color(rgb: p.accent)).frame(width: 8, height: 2.5)
+                                                RoundedRectangle(cornerRadius: 1).fill(Color(rgb: p.primaryText)).frame(width: 14, height: 2.5)
+                                            }
+                                            HStack(spacing: 3) {
+                                                RoundedRectangle(cornerRadius: 1).fill(Color(rgb: p.link)).frame(width: 6, height: 2.5)
+                                                RoundedRectangle(cornerRadius: 1).fill(Color(rgb: p.primaryText).opacity(0.65)).frame(width: 12, height: 2.5)
+                                            }
+                                        }
+                                        .padding(.leading, 4)
+                                    }
+                            }
+                            .frame(width: 38, height: 28)
+                            .clipShape(RoundedRectangle(cornerRadius: 6))
+                            .overlay(RoundedRectangle(cornerRadius: 6).stroke(Color(rgb: p.border), lineWidth: 1))
 
                             Text(theme.displayName)
                                 .font(.system(size: 12.5, weight: selected ? .semibold : .medium))

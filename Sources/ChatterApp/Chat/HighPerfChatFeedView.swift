@@ -82,7 +82,7 @@ private final class ChatMessageTextView: NSTextView {
     var onLinkClicked: ((URL) -> Void)?
     var onEmoteClicked: ((EmoteStackBox, NSView, NSRect) -> Void)?
     var onFocusRequested: (() -> Void)?
-    var currentPalette: ThemePalette = ThemeID.obsidian.palette
+    var currentPalette: ThemePalette = ThemeID.dark.palette
 
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
 
