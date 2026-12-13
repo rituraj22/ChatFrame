@@ -259,7 +259,7 @@ final class EmoteMediaLRUCache: @unchecked Sendable {
     }
 }
 
-/// Cooperative concurrency limiter for background image decoding (zero thread blocking).
+/// Cooperative concurrency limiter with zero thread blocking.
 private actor AsyncConcurrencyLimiter {
     private var available: Int
     private var waiters: [CheckedContinuation<Void, Never>] = []
@@ -284,6 +284,50 @@ private actor AsyncConcurrencyLimiter {
             next.resume()
         } else {
             available += 1
+        }
+    }
+}
+
+/// Bounds concurrent in-flight network downloads per CDN host (e.g. cdn.7tv.app, static-cdn.jtvnw.net)
+/// so burst channel joins and emote picker scrolls never saturate connections or trip 429s/timeouts.
+private actor PerHostConcurrencyLimiter {
+    private let maxPerHost: Int
+    private var activeCounts: [String: Int] = [:]
+    private var waitersByHost: [String: [CheckedContinuation<Void, Never>]] = [:]
+
+    init(maxPerHost: Int) {
+        self.maxPerHost = max(1, maxPerHost)
+    }
+
+    func acquire(host: String) async {
+        let key = host.lowercased()
+        let current = activeCounts[key] ?? 0
+        if current < maxPerHost {
+            activeCounts[key] = current + 1
+            return
+        }
+        await withCheckedContinuation { cont in
+            waitersByHost[key, default: []].append(cont)
+        }
+    }
+
+    func release(host: String) {
+        let key = host.lowercased()
+        if var queue = waitersByHost[key], !queue.isEmpty {
+            let next = queue.removeFirst()
+            if queue.isEmpty {
+                waitersByHost.removeValue(forKey: key)
+            } else {
+                waitersByHost[key] = queue
+            }
+            next.resume()
+        } else {
+            let current = activeCounts[key] ?? 0
+            if current <= 1 {
+                activeCounts.removeValue(forKey: key)
+            } else {
+                activeCounts[key] = current - 1
+            }
         }
     }
 }
@@ -318,10 +362,18 @@ public final class EmoteManager: @unchecked Sendable {
     /// Negative cache for failed/404 CDN assets so we never hammer retries or flicker on broken URLs.
     private var failedMediaUntil: [String: Date] = [:]
     private let callbackLock = OSAllocatedUnfairLock(initialState: MediaLoadedCallbackState())
-    private let decodeLimiter = AsyncConcurrencyLimiter(limit: 8)
+    private let fetchLimiter = PerHostConcurrencyLimiter(maxPerHost: 10)
+    private let decodeLimiter = AsyncConcurrencyLimiter(limit: 3)
+    private let decodeQueue = DispatchQueue(
+        label: "xyz.rituraj.chatframe.emote.decode",
+        qos: .userInitiated,
+        attributes: .concurrent
+    )
 
     private static let maxJSONBytes = 8 * 1024 * 1024
     private static let maxMediaBytes = 12 * 1024 * 1024
+    private static let transientFailureCooldown: TimeInterval = 15
+    private static let permanentFailureCooldown: TimeInterval = 300
 
     public var onMediaLoaded: (@Sendable (String) -> Void)? {
         get { callbackLock.withLock { $0.handler } }
@@ -332,6 +384,7 @@ public final class EmoteManager: @unchecked Sendable {
         let config = URLSessionConfiguration.default
         config.urlCache = URLCache(memoryCapacity: 32 * 1024 * 1024, diskCapacity: 128 * 1024 * 1024)
         config.requestCachePolicy = .returnCacheDataElseLoad
+        config.httpMaximumConnectionsPerHost = 10
         config.timeoutIntervalForRequest = 12
         config.timeoutIntervalForResource = 25
         self.session = URLSession(configuration: config)
@@ -367,7 +420,14 @@ public final class EmoteManager: @unchecked Sendable {
     }
 
     /// Requests decoded media for an emote or badge URL. Returns immediately if cached, or fetches & decodes asynchronously.
-    public func loadMedia(key: String, url: URL, maxPixelSize: Int = 72, completion: (@Sendable (DecodedEmoteMedia?) -> Void)? = nil) {
+    /// Pass `forceRetry: true` (e.g. from Emote Inspector) to bypass any negative-failure cooldown and re-fetch immediately.
+    public func loadMedia(
+        key: String,
+        url: URL,
+        maxPixelSize: Int = 72,
+        forceRetry: Bool = false,
+        completion: (@Sendable (DecodedEmoteMedia?) -> Void)? = nil
+    ) {
         guard SafeURL.isHTTPOrHTTPS(url) else {
             completion?(nil)
             return
@@ -387,7 +447,9 @@ public final class EmoteManager: @unchecked Sendable {
                 hitDuringLock = existing
                 return
             }
-            if let expiry = self.failedMediaUntil[key] {
+            if forceRetry {
+                self.failedMediaUntil.removeValue(forKey: key)
+            } else if let expiry = self.failedMediaUntil[key] {
                 if expiry > now {
                     isNegativelyCached = true
                     return
@@ -419,19 +481,8 @@ public final class EmoteManager: @unchecked Sendable {
 
         Task.detached(priority: .userInitiated) { [weak self] in
             guard let self else { return }
-            var decoded: DecodedEmoteMedia?
-            do {
-                let (data, response) = try await self.session.data(from: url)
-                if let http = response as? HTTPURLResponse,
-                   (200..<300).contains(http.statusCode),
-                   data.count <= Self.maxMediaBytes {
-                    await self.decodeLimiter.acquire()
-                    decoded = AnimatedImageDecoder.decode(data: data, maxPixelSize: maxPixelSize)
-                    await self.decodeLimiter.release()
-                }
-            } catch {
-                decoded = nil
-            }
+            let outcome = await self.fetchAndDecodeMedia(primaryURL: url, maxPixelSize: maxPixelSize, ignoreLocalCache: forceRetry)
+            let decoded = outcome.media
 
             if let decoded {
                 self.mediaCache.set(decoded, forKey: key)
@@ -445,7 +496,8 @@ public final class EmoteManager: @unchecked Sendable {
                         let cutoff = Date()
                         self.failedMediaUntil = self.failedMediaUntil.filter { $0.value > cutoff }
                     }
-                    self.failedMediaUntil[key] = Date().addingTimeInterval(120)
+                    let ttl = outcome.isPermanentFailure ? Self.permanentFailureCooldown : Self.transientFailureCooldown
+                    self.failedMediaUntil[key] = Date().addingTimeInterval(ttl)
                 } else {
                     self.failedMediaUntil.removeValue(forKey: key)
                 }
@@ -459,6 +511,165 @@ public final class EmoteManager: @unchecked Sendable {
                 handler?(key)
             }
         }
+    }
+
+    private struct MediaFetchOutcome: Sendable {
+        let media: DecodedEmoteMedia?
+        let isPermanentFailure: Bool
+    }
+
+    /// Generates resolution fallback URLs for known emote CDN patterns (`4x/3x → 2x → 1x` and Twitch `3.0 → 2.0 → 1.0`).
+    public static func fallbackMediaURLs(for url: URL) -> [URL] {
+        var candidates: [URL] = [url]
+        let raw = url.absoluteString
+
+        func appendCandidate(_ str: String) {
+            guard str != raw,
+                  let next = URL(string: str),
+                  SafeURL.isHTTPOrHTTPS(next),
+                  !candidates.contains(next) else { return }
+            candidates.append(next)
+        }
+
+        // 7TV & BTTV resolution ladder (e.g. 4x.webp -> 3x.webp -> 2x.webp -> 1x.webp, and gif equivalents)
+        let webpLadder = ["/4x.webp", "/3x.webp", "/2x.webp", "/1x.webp"]
+        if let idx = webpLadder.firstIndex(where: { raw.hasSuffix($0) }) {
+            let prefix = String(raw.dropLast(webpLadder[idx].count))
+            for step in webpLadder[(idx + 1)...] {
+                appendCandidate(prefix + step)
+            }
+        }
+
+        let gifLadder = ["/4x.gif", "/3x.gif", "/2x.gif", "/1x.gif"]
+        if let idx = gifLadder.firstIndex(where: { raw.hasSuffix($0) }) {
+            let prefix = String(raw.dropLast(gifLadder[idx].count))
+            for step in gifLadder[(idx + 1)...] {
+                appendCandidate(prefix + step)
+            }
+        }
+
+        // Twitch CDN v2 ladder (/3.0 -> /2.0 -> /1.0)
+        let twitchLadder = ["/3.0", "/2.0", "/1.0"]
+        if let idx = twitchLadder.firstIndex(where: { raw.hasSuffix($0) }) {
+            let prefix = String(raw.dropLast(twitchLadder[idx].count))
+            for step in twitchLadder[(idx + 1)...] {
+                appendCandidate(prefix + step)
+            }
+        }
+
+        return candidates
+    }
+
+    public static func isPermanentMissingHTTPStatus(_ statusCode: Int) -> Bool {
+        statusCode == 404 || statusCode == 410
+    }
+
+    public static func isTransientHTTPStatus(_ statusCode: Int) -> Bool {
+        statusCode == 408 || statusCode == 429 || (500...599).contains(statusCode)
+    }
+
+    private func fetchAndDecodeMedia(primaryURL: URL, maxPixelSize: Int, ignoreLocalCache: Bool) async -> MediaFetchOutcome {
+        let candidates = Self.fallbackMediaURLs(for: primaryURL)
+        var sawTransientFailure = false
+        var sawPermanentFailure = false
+
+        for candidateURL in candidates {
+            let maxTransientRetries = 2
+            var attempt = 0
+
+            while attempt <= maxTransientRetries {
+                if attempt > 0 {
+                    // Short exponential backoff with jitter (250-400ms, then 650-950ms) without holding a host slot.
+                    let baseMs: UInt64 = attempt == 1 ? 250 : 650
+                    let jitterMs = UInt64.random(in: 0...150)
+                    try? await Task.sleep(nanoseconds: (baseMs + jitterMs) * 1_000_000)
+                }
+
+                let fetchResult = await performBoundedFetch(
+                    url: candidateURL,
+                    ignoreLocalCache: ignoreLocalCache || attempt > 0
+                )
+
+                switch fetchResult {
+                case .data(let data):
+                    if let decoded = await decodeOffCooperativePool(data: data, maxPixelSize: maxPixelSize) {
+                        return MediaFetchOutcome(media: decoded, isPermanentFailure: false)
+                    }
+                    // Asset downloaded cleanly but failed to decode; try next resolution fallback if any.
+                    sawPermanentFailure = true
+                    break
+                case .permanentMissing:
+                    sawPermanentFailure = true
+                    break
+                case .transientFailure:
+                    sawTransientFailure = true
+                    attempt += 1
+                    continue
+                case .otherFailure:
+                    break
+                }
+                // Break out of retry loop to advance to the next fallback candidate URL.
+                break
+            }
+        }
+
+        return MediaFetchOutcome(
+            media: nil,
+            isPermanentFailure: sawPermanentFailure && !sawTransientFailure
+        )
+    }
+
+    private enum FetchAttemptResult: Sendable {
+        case data(Data)
+        case permanentMissing
+        case transientFailure
+        case otherFailure
+    }
+
+    private func performBoundedFetch(url: URL, ignoreLocalCache: Bool) async -> FetchAttemptResult {
+        let host = url.host ?? "default"
+        await fetchLimiter.acquire(host: host)
+
+        var req = URLRequest(url: url)
+        req.cachePolicy = ignoreLocalCache ? .reloadIgnoringLocalCacheData : .returnCacheDataElseLoad
+
+        let result: FetchAttemptResult
+        do {
+            let (data, response) = try await session.data(for: req)
+            guard let http = response as? HTTPURLResponse else {
+                result = .transientFailure
+                await fetchLimiter.release(host: host)
+                return result
+            }
+            if (200..<300).contains(http.statusCode) {
+                result = data.count <= Self.maxMediaBytes ? .data(data) : .otherFailure
+            } else if Self.isPermanentMissingHTTPStatus(http.statusCode) {
+                result = .permanentMissing
+            } else if Self.isTransientHTTPStatus(http.statusCode) {
+                result = .transientFailure
+            } else {
+                result = .otherFailure
+            }
+        } catch {
+            result = .transientFailure
+        }
+
+        await fetchLimiter.release(host: host)
+        return result
+    }
+
+    /// Runs synchronous ImageIO decoding on a dedicated concurrent DispatchQueue capped by `decodeLimiter`
+    /// so Swift's cooperative thread pool is never blocked by heavy WebP/GIF frame decoding.
+    private func decodeOffCooperativePool(data: Data, maxPixelSize: Int) async -> DecodedEmoteMedia? {
+        await decodeLimiter.acquire()
+        let decoded: DecodedEmoteMedia? = await withCheckedContinuation { cont in
+            decodeQueue.async {
+                let result = AnimatedImageDecoder.decode(data: data, maxPixelSize: maxPixelSize)
+                cont.resume(returning: result)
+            }
+        }
+        await decodeLimiter.release()
+        return decoded
     }
 
     /// Creates a Twitch emote object from an IRCv3 emote ID, returning `nil` for invalid/untrusted IDs.

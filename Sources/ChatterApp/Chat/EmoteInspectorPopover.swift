@@ -362,14 +362,18 @@ public struct EmoteInspectorPopover: View {
             let key = hiResKey(for: emote)
             if let existing = emoteManager.cachedMedia(forKey: key) {
                 mediaByKey[key] = existing
-                continue
-            }
-            let url = emote.highResURL ?? emote.imageURL
-            emoteManager.loadMedia(key: key, url: url, maxPixelSize: 256) { media in
-                guard let media else { return }
-                DispatchQueue.main.async {
-                    self.mediaByKey[key] = media
+            } else {
+                let url = emote.highResURL ?? emote.imageURL
+                emoteManager.loadMedia(key: key, url: url, maxPixelSize: 256, forceRetry: true) { media in
+                    guard let media else { return }
+                    DispatchQueue.main.async {
+                        self.mediaByKey[key] = media
+                    }
                 }
+            }
+            // If the chat-feed entry previously failed transiently, force-retry it too so chat heals immediately.
+            if emoteManager.cachedMedia(forKey: emote.cacheKey) == nil {
+                emoteManager.loadMedia(key: emote.cacheKey, url: emote.imageURL, maxPixelSize: 80, forceRetry: true)
             }
         }
     }

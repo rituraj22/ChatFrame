@@ -236,4 +236,48 @@ final class MessageParserTests: XCTestCase {
         XCTAssertNil(snap.lookupAll("kappa")) // case-sensitive
         XCTAssertNil(snap.lookupAll("unknownWord"))
     }
+
+    func testEmoteFallbackMediaURLsAndStatusClassification() {
+        let stv3x = URL(string: "https://cdn.7tv.app/emote/abc123/3x.webp")!
+        XCTAssertEqual(
+            EmoteManager.fallbackMediaURLs(for: stv3x).map(\.absoluteString),
+            [
+                "https://cdn.7tv.app/emote/abc123/3x.webp",
+                "https://cdn.7tv.app/emote/abc123/2x.webp",
+                "https://cdn.7tv.app/emote/abc123/1x.webp"
+            ]
+        )
+
+        let stv4x = URL(string: "https://cdn.7tv.app/emote/abc123/4x.webp")!
+        XCTAssertEqual(
+            EmoteManager.fallbackMediaURLs(for: stv4x).map(\.absoluteString),
+            [
+                "https://cdn.7tv.app/emote/abc123/4x.webp",
+                "https://cdn.7tv.app/emote/abc123/3x.webp",
+                "https://cdn.7tv.app/emote/abc123/2x.webp",
+                "https://cdn.7tv.app/emote/abc123/1x.webp"
+            ]
+        )
+
+        let twitch3 = URL(string: "https://static-cdn.jtvnw.net/emoticons/v2/25/default/dark/3.0")!
+        XCTAssertEqual(
+            EmoteManager.fallbackMediaURLs(for: twitch3).map(\.absoluteString),
+            [
+                "https://static-cdn.jtvnw.net/emoticons/v2/25/default/dark/3.0",
+                "https://static-cdn.jtvnw.net/emoticons/v2/25/default/dark/2.0",
+                "https://static-cdn.jtvnw.net/emoticons/v2/25/default/dark/1.0"
+            ]
+        )
+
+        let other = URL(string: "https://cdn.frankerfacez.com/emote/12345/2")!
+        XCTAssertEqual(EmoteManager.fallbackMediaURLs(for: other), [other])
+
+        XCTAssertTrue(EmoteManager.isPermanentMissingHTTPStatus(404))
+        XCTAssertTrue(EmoteManager.isPermanentMissingHTTPStatus(410))
+        XCTAssertFalse(EmoteManager.isPermanentMissingHTTPStatus(429))
+        XCTAssertTrue(EmoteManager.isTransientHTTPStatus(408))
+        XCTAssertTrue(EmoteManager.isTransientHTTPStatus(429))
+        XCTAssertTrue(EmoteManager.isTransientHTTPStatus(503))
+        XCTAssertFalse(EmoteManager.isTransientHTTPStatus(404))
+    }
 }
