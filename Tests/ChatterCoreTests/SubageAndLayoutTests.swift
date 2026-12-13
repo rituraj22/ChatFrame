@@ -527,4 +527,50 @@ final class SubageAndLayoutTests: XCTestCase {
         XCTAssertEqual(store.settings.tabs.count, 1)
         XCTAssertEqual(store.settings.tabs[0].root.allLeaves.map(\.channel), ["a", "b", "c"])
     }
+
+    @MainActor
+    func testMultiPaneTabRemembersFocusedLeafAcrossTabSwitches() throws {
+        let tmp = FileManager.default.temporaryDirectory.appendingPathComponent("ChatterFocusMemoryTest-\(UUID().uuidString).json")
+        defer { try? FileManager.default.removeItem(at: tmp) }
+
+        let store = SettingsStore(fileURL: tmp)
+        let engine = ChatEngine(settingsStore: store)
+
+        // Tab 1: 3 panes (a, b, c) — defaults to first pane (a)
+        engine.openChannelsSmart(["a", "b", "c"])
+        let tab1 = store.settings.tabs[0]
+        let tab1Leaves = tab1.root.allLeaves
+        XCTAssertEqual(engine.focusedLeafID, tab1Leaves[0].id)
+
+        // Focus pane 3 (c) in Tab 1
+        engine.focusLeaf(tab1Leaves[2].id, channel: tab1Leaves[2].channel)
+        XCTAssertEqual(engine.focusedLeafID, tab1Leaves[2].id)
+
+        // Tab 2: 2 panes (x, y) — defaults to first pane (x)
+        engine.openChannelsSmart(["x", "y"])
+        let tab2 = store.settings.tabs[1]
+        let tab2Leaves = tab2.root.allLeaves
+        XCTAssertEqual(engine.focusedLeafID, tab2Leaves[0].id)
+
+        // Switch back to Tab 1 via Ctrl+Tab (selectAdjacentTab) -> restores pane 3 (c) and bumps composerFocusNonce
+        let nonceBefore = engine.composerFocusNonce
+        engine.selectAdjacentTab(direction: -1)
+        XCTAssertEqual(store.settings.activeTabID, tab1.id)
+        XCTAssertEqual(engine.focusedLeafID, tab1Leaves[2].id)
+        XCTAssertGreaterThan(engine.composerFocusNonce, nonceBefore)
+
+        // Focus pane 2 (y) in Tab 2, switch to Tab 1 and back to Tab 2 -> restores pane 2 (y)
+        engine.selectTab(id: tab2.id)
+        XCTAssertEqual(engine.focusedLeafID, tab2Leaves[0].id)
+        engine.focusLeaf(tab2Leaves[1].id, channel: tab2Leaves[1].channel)
+        engine.selectTab(id: tab1.id)
+        XCTAssertEqual(engine.focusedLeafID, tab1Leaves[2].id)
+        engine.selectTab(id: tab2.id)
+        XCTAssertEqual(engine.focusedLeafID, tab2Leaves[1].id)
+
+        // Closing the remembered pane in Tab 1 falls back cleanly to Tab 1's first remaining pane
+        engine.selectTab(id: tab1.id)
+        engine.closeSplit(leafID: tab1Leaves[2].id, inTab: tab1.id)
+        XCTAssertEqual(engine.focusedLeafID, tab1Leaves[0].id)
+    }
 }

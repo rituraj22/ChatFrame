@@ -405,6 +405,8 @@ public final class ChatEngine: ObservableObject {
     @Published public private(set) var isRefreshingToken: Bool = false
     @Published public private(set) var lastTokenRefreshError: String? = nil
     @Published public var focusedLeafID: UUID?
+    @Published public var composerFocusNonce: Int = 0
+    private var lastFocusedLeafByTabID: [UUID: UUID] = [:]
     @Published public var zoomedLeafID: UUID? = nil // Temporarily maximizes a single split pane (⌘⇧↵)
     @Published public var isZenMode: Bool = false   // Pure frameless focus mode (⌘⇧Z)
     @Published public private(set) var isHeadlessBackgroundMode: Bool = false
@@ -524,7 +526,7 @@ public final class ChatEngine: ObservableObject {
 
         // 4. Focus first leaf in active tab
         if let activeTab = activeTab, let firstLeaf = activeTab.root.allLeaves.first {
-            focusedLeafID = firstLeaf.id
+            setFocusedLeaf(firstLeaf.id, inTab: activeTab.id, focusComposer: true)
         }
 
         // 5-7. Start periodic UI & auth timers
@@ -638,7 +640,7 @@ public final class ChatEngine: ObservableObject {
         let tab = WorkspaceTab(root: .leaf(leaf))
         settingsStore.settings.tabs.append(tab)
         settingsStore.settings.activeTabID = tab.id
-        focusedLeafID = leaf.id
+        setFocusedLeaf(leaf.id, inTab: tab.id, focusComposer: true)
         recordRecentChannel(leaf.channel, kind: leaf.kind)
         _ = ensureChannel(name: leaf.channel, kind: leaf.kind)
         syncJoinedChannelsWithWorkspace()
@@ -659,7 +661,7 @@ public final class ChatEngine: ObservableObject {
             axis: axis,
             newLeaf: newLeaf
         )
-        focusedLeafID = newLeaf.id
+        setFocusedLeaf(newLeaf.id, inTab: settingsStore.settings.tabs[tabIndex].id, focusComposer: true)
         recordRecentChannel(newLeaf.channel, kind: newLeaf.kind)
         _ = ensureChannel(name: newLeaf.channel, kind: newLeaf.kind)
         syncJoinedChannelsWithWorkspace()
@@ -672,8 +674,11 @@ public final class ChatEngine: ObservableObject {
         if let updated = settingsStore.settings.tabs[idx].root.removing(leafID: leafID) {
             let snapshot = captureWorkspaceSnapshot()
             settingsStore.settings.tabs[idx].root = updated
+            if lastFocusedLeafByTabID[tabID] == leafID {
+                lastFocusedLeafByTabID[tabID] = updated.allLeaves.first?.id
+            }
             if focusedLeafID == leafID {
-                focusedLeafID = updated.allLeaves.first?.id
+                setFocusedLeaf(updated.allLeaves.first?.id, inTab: tabID, focusComposer: true)
             }
             if zoomedLeafID == leafID {
                 zoomedLeafID = nil
@@ -694,6 +699,7 @@ public final class ChatEngine: ObservableObject {
         let snapshot = captureWorkspaceSnapshot()
         let closedTitle = settingsStore.settings.tabs[idx].displayTitle
         settingsStore.settings.tabs.remove(at: idx)
+        lastFocusedLeafByTabID.removeValue(forKey: id)
         zoomedLeafID = nil
         if settingsStore.settings.activeTabID == id {
             if settingsStore.settings.tabs.isEmpty {
@@ -703,7 +709,7 @@ public final class ChatEngine: ObservableObject {
                 let nextIdx = min(idx, settingsStore.settings.tabs.count - 1)
                 let nextTab = settingsStore.settings.tabs[nextIdx]
                 settingsStore.settings.activeTabID = nextTab.id
-                focusedLeafID = nextTab.root.allLeaves.first?.id
+                setFocusedLeaf(resolvedFocusedLeaf(for: nextTab), inTab: nextTab.id, focusComposer: true)
             }
         }
         syncJoinedChannelsWithWorkspace()
@@ -719,7 +725,7 @@ public final class ChatEngine: ObservableObject {
         zoomedLeafID = nil
         if let kept = settingsStore.settings.tabs.first(where: { $0.id == id }) {
             settingsStore.settings.activeTabID = kept.id
-            focusedLeafID = kept.root.allLeaves.first?.id
+            setFocusedLeaf(resolvedFocusedLeaf(for: kept), inTab: kept.id, focusComposer: true)
         }
         syncJoinedChannelsWithWorkspace()
         showUndoToast(removedCount == 1 ? "Closed 1 tab" : "Closed \(removedCount) tabs", restoring: snapshot)
@@ -753,7 +759,7 @@ public final class ChatEngine: ObservableObject {
         let copy = settingsStore.settings.tabs[idx].duplicated()
         settingsStore.settings.tabs.insert(copy, at: min(idx + 1, settingsStore.settings.tabs.count))
         settingsStore.settings.activeTabID = copy.id
-        focusedLeafID = copy.root.allLeaves.first?.id
+        setFocusedLeaf(copy.root.allLeaves.first?.id, inTab: copy.id, focusComposer: true)
         syncJoinedChannelsWithWorkspace()
         showUndoToast("Duplicated tab", restoring: snapshot)
     }
@@ -789,12 +795,34 @@ public final class ChatEngine: ObservableObject {
         settingsStore.settings.activeTabID = tab.id
         zoomedLeafID = nil
         let leaves = tab.root.allLeaves
-        if let first = leaves.first {
-            focusedLeafID = first.id
-        }
+        setFocusedLeaf(resolvedFocusedLeaf(for: tab), inTab: tab.id, focusComposer: true)
         for leaf in leaves {
             channels[leaf.channel]?.clearUnread()
         }
+    }
+
+    public func requestActiveComposerFocus() {
+        guard focusedLeafID != nil else { return }
+        composerFocusNonce &+= 1
+    }
+
+    private func setFocusedLeaf(_ leafID: UUID?, inTab tabID: UUID? = nil, focusComposer: Bool) {
+        focusedLeafID = leafID
+        let resolvedTabID = tabID ?? settingsStore.settings.activeTabID
+        if let resolvedTabID, let leafID {
+            lastFocusedLeafByTabID[resolvedTabID] = leafID
+        }
+        if focusComposer && leafID != nil {
+            composerFocusNonce &+= 1
+        }
+    }
+
+    private func resolvedFocusedLeaf(for tab: WorkspaceTab) -> UUID? {
+        if let remembered = lastFocusedLeafByTabID[tab.id],
+           tab.root.leaf(withID: remembered) != nil {
+            return remembered
+        }
+        return tab.root.allLeaves.first?.id
     }
 
     /// Cycles to the next (+1) or previous (-1) workspace tab with clean wrap-around (Ctrl+Tab / Ctrl+Shift+Tab).
@@ -854,7 +882,7 @@ public final class ChatEngine: ObservableObject {
     private func restoreWorkspaceSnapshot(_ snapshot: WorkspaceUISnapshot) {
         settingsStore.settings.tabs = snapshot.tabs
         settingsStore.settings.activeTabID = snapshot.activeTabID
-        focusedLeafID = snapshot.focusedLeafID
+        setFocusedLeaf(snapshot.focusedLeafID, inTab: snapshot.activeTabID, focusComposer: true)
         zoomedLeafID = snapshot.zoomedLeafID
         syncJoinedChannelsWithWorkspace()
         showToast("Undid change", duration: 1.6)
@@ -1059,7 +1087,7 @@ public final class ChatEngine: ObservableObject {
             placement: placement
         )
         settingsStore.settings.tabs[idx].root = updated
-        focusedLeafID = sourceLeafID
+        setFocusedLeaf(sourceLeafID, inTab: tabID, focusComposer: true)
         showUndoToast(placement == .swap ? "Swapped panes" : placement.label, restoring: snapshot)
     }
 
@@ -1077,7 +1105,7 @@ public final class ChatEngine: ObservableObject {
             placement: placement
         )
         settingsStore.settings.tabs[idx].root = updated
-        focusedLeafID = sourceLeafID
+        setFocusedLeaf(sourceLeafID, inTab: tabID, focusComposer: true)
         showUndoToast(placement.label, restoring: snapshot)
     }
 
@@ -1098,7 +1126,7 @@ public final class ChatEngine: ObservableObject {
             horizontalDepth: horizontalDepth
         )
         settingsStore.settings.tabs[idx].root = updated
-        focusedLeafID = sourceLeafID
+        setFocusedLeaf(sourceLeafID, inTab: tabID, focusComposer: true)
         showUndoToast("Moved pane", restoring: snapshot)
     }
 
@@ -1111,7 +1139,7 @@ public final class ChatEngine: ObservableObject {
         guard !existingChannels.isEmpty else { return }
         let nextRoot = SplitNode.fromPreset(preset, channels: existingChannels)
         settingsStore.settings.tabs[idx].root = nextRoot
-        focusedLeafID = nextRoot.allLeaves.first?.id
+        setFocusedLeaf(nextRoot.allLeaves.first?.id, inTab: settingsStore.settings.tabs[idx].id, focusComposer: true)
         syncJoinedChannelsWithWorkspace()
         let desc = SplitNode.layoutDescription(preset: preset, count: existingChannels.count)
         showUndoToast("Layout: \(preset.rawValue) (\(desc))", restoring: snapshot)
@@ -1145,7 +1173,7 @@ public final class ChatEngine: ObservableObject {
         settingsStore.settings.tabs.append(tab)
         settingsStore.settings.activeTabID = tab.id
         zoomedLeafID = nil
-        focusedLeafID = root.allLeaves.first?.id
+        setFocusedLeaf(root.allLeaves.first?.id, inTab: tab.id, focusComposer: true)
         for leaf in root.allLeaves {
             recordRecentChannel(leaf.channel, kind: leaf.kind)
             _ = ensureChannel(name: leaf.channel, kind: leaf.kind)
@@ -1183,7 +1211,7 @@ public final class ChatEngine: ObservableObject {
         }
         settingsStore.settings.tabs[idx].root = updatedRoot
         if let lastLeafID {
-            focusedLeafID = lastLeafID
+            setFocusedLeaf(lastLeafID, inTab: settingsStore.settings.tabs[idx].id, focusComposer: true)
         }
         syncJoinedChannelsWithWorkspace()
         let totalAlongAxis = updatedRoot.linearChain(along: axis).count
@@ -1225,9 +1253,17 @@ public final class ChatEngine: ObservableObject {
         showUndoToast("Switched to \(tempLeaf.displayTitle)", restoring: snapshot)
     }
 
-    public func focusLeaf(_ leafID: UUID, channel: String) {
+    public func focusLeaf(_ leafID: UUID, channel: String, focusComposer: Bool = false) {
+        let owningTabID = settingsStore.settings.tabs.first(where: { $0.root.leaf(withID: leafID) != nil })?.id
+            ?? settingsStore.settings.activeTabID
         if focusedLeafID != leafID {
             focusedLeafID = leafID
+        }
+        if let owningTabID {
+            lastFocusedLeafByTabID[owningTabID] = leafID
+        }
+        if focusComposer {
+            composerFocusNonce &+= 1
         }
         channels[channel.lowercased()]?.clearUnread()
     }
