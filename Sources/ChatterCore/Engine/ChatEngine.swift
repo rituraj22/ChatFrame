@@ -30,8 +30,10 @@ public final class ChannelModel: ObservableObject, Identifiable {
     public let kind: ChannelKind
 
     public private(set) var messages: RingBuffer<ChatMessage>
-    /// Monotonic revision & delta bumped whenever messages append/modify/clear — read by the high-perf AppKit table view.
-    @Published public private(set) var revision: UInt64 = 0
+    /// Monotonic revision & delta bumped whenever messages append/modify/clear — delivered directly
+    /// to AppKit chat feeds via `messageUpdates` so live chat ticks never trigger SwiftUI body rebuilds.
+    public private(set) var revision: UInt64 = 0
+    public let messageUpdates = PassthroughSubject<UInt64, Never>()
     public private(set) var lastDelta: ChannelUpdateDelta = .empty
     @Published public var roomState: RoomState = RoomState()
     @Published public var streamInfo: StreamInfo = StreamInfo()
@@ -64,6 +66,23 @@ public final class ChannelModel: ObservableObject, Identifiable {
         self.messages = RingBuffer<ChatMessage>(capacity: capacity)
     }
 
+    private func commitMessageDelta(
+        evictedFromStart: Int = 0,
+        insertedAtEnd: Int = 0,
+        requiresFullReload: Bool = false,
+        modifiedRows: [Int] = []
+    ) {
+        revision &+= 1
+        lastDelta = ChannelUpdateDelta(
+            revision: revision,
+            evictedFromStart: evictedFromStart,
+            insertedAtEnd: insertedAtEnd,
+            requiresFullReload: requiresFullReload,
+            modifiedRows: modifiedRows
+        )
+        messageUpdates.send(revision)
+    }
+
     public func appendBatch(_ batch: [ChatMessage], isFocused: Bool) {
         guard !batch.isEmpty else { return }
         let (evicted, added) = messages.append(contentsOf: batch)
@@ -94,14 +113,11 @@ public final class ChannelModel: ObservableObject, Identifiable {
         }
         if addedUnread > 0 { unreadCount += addedUnread }
         if addedMentions > 0 { mentionCount += addedMentions }
-        revision &+= 1
         let fullReload = added >= messages.capacity
-        lastDelta = ChannelUpdateDelta(
-            revision: revision,
+        commitMessageDelta(
             evictedFromStart: evicted,
             insertedAtEnd: added,
-            requiresFullReload: fullReload,
-            modifiedRows: []
+            requiresFullReload: fullReload
         )
     }
 
@@ -121,14 +137,7 @@ public final class ChannelModel: ObservableObject, Identifiable {
             userMessageHistory[lower] = hist
         }
         if !modified.isEmpty {
-            revision &+= 1
-            lastDelta = ChannelUpdateDelta(
-                revision: revision,
-                evictedFromStart: 0,
-                insertedAtEnd: 0,
-                requiresFullReload: false,
-                modifiedRows: modified
-            )
+            commitMessageDelta(modifiedRows: modified)
         }
         return modified.count
     }
@@ -149,14 +158,7 @@ public final class ChannelModel: ObservableObject, Identifiable {
             userMessageHistory[user] = hist
         }
         if !modified.isEmpty {
-            revision &+= 1
-            lastDelta = ChannelUpdateDelta(
-                revision: revision,
-                evictedFromStart: 0,
-                insertedAtEnd: 0,
-                requiresFullReload: false,
-                modifiedRows: modified
-            )
+            commitMessageDelta(modifiedRows: modified)
         }
         return modified.count
     }
@@ -165,14 +167,7 @@ public final class ChannelModel: ObservableObject, Identifiable {
         messages.removeAll()
         oldestMessageTimestamp = nil
         newestLiveMessageTimestamp = nil
-        revision &+= 1
-        lastDelta = ChannelUpdateDelta(
-            revision: revision,
-            evictedFromStart: 0,
-            insertedAtEnd: 0,
-            requiresFullReload: true,
-            modifiedRows: []
-        )
+        commitMessageDelta(requiresFullReload: true)
     }
 
     /// Re-tokenizes buffered messages once channel 7TV/BTTV/FFZ emotes finish loading so
@@ -234,14 +229,7 @@ public final class ChannelModel: ObservableObject, Identifiable {
             return changed
         }
         if !modified.isEmpty {
-            revision &+= 1
-            lastDelta = ChannelUpdateDelta(
-                revision: revision,
-                evictedFromStart: 0,
-                insertedAtEnd: 0,
-                requiresFullReload: false,
-                modifiedRows: modified
-            )
+            commitMessageDelta(modifiedRows: modified)
         }
     }
 
@@ -284,14 +272,7 @@ public final class ChannelModel: ObservableObject, Identifiable {
             }
         }
 
-        revision &+= 1
-        lastDelta = ChannelUpdateDelta(
-            revision: revision,
-            evictedFromStart: 0,
-            insertedAtEnd: 0,
-            requiresFullReload: true,
-            modifiedRows: []
-        )
+        commitMessageDelta(requiresFullReload: true)
         return stats
     }
 
@@ -303,14 +284,7 @@ public final class ChannelModel: ObservableObject, Identifiable {
     public func resizeBuffer(to capacity: Int) {
         guard capacity != messages.capacity else { return }
         messages = messages.resized(to: capacity)
-        revision &+= 1
-        lastDelta = ChannelUpdateDelta(
-            revision: revision,
-            evictedFromStart: 0,
-            insertedAtEnd: 0,
-            requiresFullReload: true,
-            modifiedRows: []
-        )
+        commitMessageDelta(requiresFullReload: true)
     }
 
     public func messagesForUser(_ username: String) -> [ChatMessage] {

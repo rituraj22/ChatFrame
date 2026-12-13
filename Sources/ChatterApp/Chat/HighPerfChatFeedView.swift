@@ -1,5 +1,6 @@
 import SwiftUI
 import AppKit
+import Combine
 import ChatterCore
 
 public struct ChatMessageInteractionCallbacks {
@@ -1395,6 +1396,8 @@ public final class ChatFeedContainerView: NSView, NSTableViewDataSource, NSTable
     private var pendingLoadedMediaKeys: Set<String> = []
     private var pendingWildcardMediaReload: Bool = false
     private var didSubscribeMediaNotification = false
+    private var channelSubscription: AnyCancellable?
+    private var subscribedChannelID: String?
     private var isTabVisible: Bool = true
     private var needsSyncOnBecomeVisible: Bool = false
 
@@ -1439,6 +1442,8 @@ public final class ChatFeedContainerView: NSView, NSTableViewDataSource, NSTable
     }
 
     deinit {
+        channelSubscription?.cancel()
+        channelSubscription = nil
         mediaReloadWorkItem?.cancel()
         resizeSettleWorkItem?.cancel()
         hoverHideWorkItem?.cancel()
@@ -1586,7 +1591,7 @@ public final class ChatFeedContainerView: NSView, NSTableViewDataSource, NSTable
             self.isHidden = !isTabVisible
         }
 
-        // Hook up emote-loaded observer once even if initially mounted in a background tab
+        // Hook up emote-loaded observer and direct ChannelModel message subscription once per channel
         ensureMediaObserverRegistered()
 
         let channelChanged = self.channel.id != channel.id
@@ -1601,6 +1606,7 @@ public final class ChatFeedContainerView: NSView, NSTableViewDataSource, NSTable
         self.filterQuery = filterQuery
         self.searchHighlight = searchHighlight
         self.callbacks = callbacks
+        subscribeToChannelIfNeeded(channel)
 
         // If user disabled pauseOnHover while hovered, release hover-pause immediately.
         if !settings.pauseOnHover && isHoverPaused {
@@ -1663,6 +1669,45 @@ public final class ChatFeedContainerView: NSView, NSTableViewDataSource, NSTable
         scrollView.backgroundColor = palette.chatBackground.nsColor
         layer?.backgroundColor = palette.chatBackground.nsColor.cgColor
 
+        syncTableWithChannel(
+            channelChanged: channelChanged,
+            styleChanged: styleChanged,
+            filterChanged: filterChanged,
+            newStyleHash: newStyleHash
+        )
+    }
+
+    private func subscribeToChannelIfNeeded(_ target: ChannelModel) {
+        let targetID = target.id
+        guard subscribedChannelID != targetID || channelSubscription == nil else { return }
+        subscribedChannelID = targetID
+        channelSubscription = target.messageUpdates.sink { [weak self] _ in
+            guard let self else { return }
+            self.handleChannelMessagesUpdated()
+        }
+    }
+
+    /// Direct live-chat update path bypassing SwiftUI body re-evaluation completely.
+    private func handleChannelMessagesUpdated() {
+        guard channel.revision != lastRevision else { return }
+        if !isTabVisible {
+            needsSyncOnBecomeVisible = true
+            return
+        }
+        syncTableWithChannel(
+            channelChanged: false,
+            styleChanged: false,
+            filterChanged: false,
+            newStyleHash: lastStyleHash
+        )
+    }
+
+    private func syncTableWithChannel(
+        channelChanged: Bool,
+        styleChanged: Bool,
+        filterChanged: Bool,
+        newStyleHash: Int
+    ) {
         let delta = channel.lastDelta
         let isConsecutiveIncremental = !channelChanged
             && !styleChanged

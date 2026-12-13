@@ -1,4 +1,5 @@
 import XCTest
+import Combine
 @testable import ChatterCore
 
 final class AuditSecurityAndRegressionTests: XCTestCase {
@@ -174,5 +175,37 @@ final class AuditSecurityAndRegressionTests: XCTestCase {
         let missing = "chatframe_nonexistent_\(UUID().uuidString.lowercased())"
         XCTAssertNil(KeychainStore.loadTokenBundle(forAccount: missing))
         XCTAssertNil(KeychainStore.loadToken(forAccount: missing))
+    }
+
+    @MainActor
+    func testChannelModelLiveAppendBypassesObjectWillChangeAndNotifiesMessageUpdates() {
+        let model = ChannelModel(channel: "xqc", kind: .twitch)
+        var swiftUIInvalidations = 0
+        var directRevisions: [UInt64] = []
+
+        let c1 = model.objectWillChange.sink { _ in swiftUIInvalidations += 1 }
+        let c2 = model.messageUpdates.sink { rev in directRevisions.append(rev) }
+        defer { c1.cancel(); c2.cancel() }
+
+        let msg = ChatMessage(
+            id: "m1",
+            channel: "xqc",
+            timestamp: Date(),
+            username: "alice",
+            displayName: "Alice",
+            rawText: "hello chat",
+            segments: [.text("hello chat")]
+        )
+        // Focused live append must deliver directly to AppKit without firing SwiftUI objectWillChange
+        model.appendBatch([msg], isFocused: true)
+        XCTAssertEqual(swiftUIInvalidations, 0)
+        XCTAssertEqual(directRevisions, [1])
+        XCTAssertEqual(model.lastDelta.revision, 1)
+        XCTAssertEqual(model.lastDelta.insertedAtEnd, 1)
+
+        // Deletion updates must also bypass SwiftUI objectWillChange while firing messageUpdates
+        _ = model.markMessageDeleted(messageID: "m1")
+        XCTAssertEqual(swiftUIInvalidations, 0)
+        XCTAssertEqual(directRevisions, [1, 2])
     }
 }
