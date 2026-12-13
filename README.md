@@ -17,7 +17,7 @@
   </p>
 
   <p>
-    <a href="https://github.com/rituraj22/ChatFrame/releases/latest/download/ChatFrame-macOS-arm64.zip"><strong>Download v1.1.0 (.zip)</strong></a>
+    <a href="https://github.com/rituraj22/ChatFrame/releases/latest/download/ChatFrame-macOS-arm64.dmg"><strong>Download v1.1.0 (.dmg)</strong></a>
     &nbsp;·&nbsp;
     <a href="https://rituraj.xyz/chat">Website</a>
     &nbsp;·&nbsp;
