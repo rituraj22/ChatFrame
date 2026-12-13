@@ -8,16 +8,9 @@ public enum ChatCommandAction: Equatable, Sendable {
     case localInfo(String)
 }
 
-/// Parses slash commands entered in the chat composer, including Chatterino's duplicate-message bypass.
+/// Parses slash commands entered in the chat composer.
 public struct ChatCommandParser: Sendable {
-    /// Invisible Unicode tag character used by Chatterino to bypass Twitch's 30s identical-message filter.
-    public static let duplicateBypassSuffix = " \u{E0000}"
-
-    public static func parse(
-        input: String,
-        lastSentMessage: String?,
-        allowDuplicateBypass: Bool
-    ) -> ChatCommandAction {
+    public static func parse(input: String) -> ChatCommandAction {
         let trimmed = input.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return .localInfo("") }
 
@@ -43,28 +36,13 @@ public struct ChatCommandParser: Sendable {
                 return .localInfo("Commands: /join <channel>, /user <username>, /me <message>, /clearlocal")
             case "/me":
                 // Twitch IRC still supports /me via PRIVMSG
-                return .sendText(applyDuplicateBypass(trimmed, lastSent: lastSentMessage, enabled: allowDuplicateBypass))
+                return .sendText(trimmed)
             default:
                 // Forward other slash text directly
                 return .sendText(trimmed)
             }
         }
 
-        let finalText = applyDuplicateBypass(trimmed, lastSent: lastSentMessage, enabled: allowDuplicateBypass)
-        return .sendText(finalText)
-    }
-
-    public static func applyDuplicateBypass(_ text: String, lastSent: String?, enabled: Bool) -> String {
-        guard enabled, let lastSent else { return text }
-        let normalizedNew = text.replacingOccurrences(of: duplicateBypassSuffix, with: "")
-        let normalizedLast = lastSent.replacingOccurrences(of: duplicateBypassSuffix, with: "")
-        if normalizedNew == normalizedLast {
-            if lastSent.hasSuffix(duplicateBypassSuffix) {
-                return normalizedNew
-            } else if normalizedNew.count + duplicateBypassSuffix.count <= 500 {
-                return normalizedNew + duplicateBypassSuffix
-            }
-        }
-        return text
+        return .sendText(trimmed)
     }
 }

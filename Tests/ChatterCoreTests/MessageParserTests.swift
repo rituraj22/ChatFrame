@@ -82,15 +82,12 @@ final class MessageParserTests: XCTestCase {
         XCTAssertNil(ignored)
     }
 
-    func testDuplicateBypass() {
-        let first = ChatCommandParser.parse(input: "PogU", lastSentMessage: nil, allowDuplicateBypass: true)
-        XCTAssertEqual(first, .sendText("PogU"))
-
-        let second = ChatCommandParser.parse(input: "PogU", lastSentMessage: "PogU", allowDuplicateBypass: true)
-        XCTAssertEqual(second, .sendText("PogU" + ChatCommandParser.duplicateBypassSuffix))
-
-        let third = ChatCommandParser.parse(input: "PogU", lastSentMessage: "PogU" + ChatCommandParser.duplicateBypassSuffix, allowDuplicateBypass: true)
-        XCTAssertEqual(third, .sendText("PogU"))
+    func testChatCommandParser() {
+        XCTAssertEqual(ChatCommandParser.parse(input: "PogU"), .sendText("PogU"))
+        XCTAssertEqual(ChatCommandParser.parse(input: "/join xqc"), .joinChannel("xqc"))
+        XCTAssertEqual(ChatCommandParser.parse(input: "/user @Alice"), .openUserCard("alice"))
+        XCTAssertEqual(ChatCommandParser.parse(input: "/clearlocal"), .clearLocalChat)
+        XCTAssertEqual(ChatCommandParser.parse(input: "/me waves"), .sendText("/me waves"))
     }
 
     @MainActor
@@ -217,5 +214,26 @@ final class MessageParserTests: XCTestCase {
         // Autocomplete must also rank channel emotes ahead of global matches
         let raeMatches = snap.matchingEmotes(query: "rae")
         XCTAssertEqual(raeMatches.map(\.code), ["raeCool", "raeWave", "raeWiggle"])
+    }
+
+    func testChannelEmoteSnapshotLookupAllResolvesTwitchAndThirdPartyPriority() {
+        let url = URL(string: "https://example.com/e.png")!
+        let twitchGlobal = Emote(id: "tg1", code: "Kappa", provider: .twitch, imageURL: url, isGlobal: true)
+        let thirdPartyGlobal = Emote(id: "g1", code: "KEKW", provider: .sevenTV, imageURL: url, isGlobal: true)
+        let thirdPartyChannel = Emote(id: "c1", code: "KEKW", provider: .sevenTV, imageURL: url, isGlobal: false)
+        let twitchChannel = Emote(id: "tc1", code: "subHype", provider: .twitch, imageURL: url, isGlobal: false)
+
+        let snap = ChannelEmoteSnapshot(
+            globalEmotes: ["KEKW": thirdPartyGlobal],
+            channelEmotes: ["KEKW": thirdPartyChannel],
+            twitchGlobalEmotes: ["Kappa": twitchGlobal],
+            twitchChannelEmotes: ["subHype": twitchChannel]
+        )
+
+        XCTAssertEqual(snap.lookupAll("Kappa")?.id, "tg1")
+        XCTAssertEqual(snap.lookupAll("subHype")?.id, "tc1")
+        XCTAssertEqual(snap.lookupAll("KEKW")?.id, "c1")
+        XCTAssertNil(snap.lookupAll("kappa")) // case-sensitive
+        XCTAssertNil(snap.lookupAll("unknownWord"))
     }
 }

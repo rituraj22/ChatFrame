@@ -26,7 +26,6 @@ public struct AppSettings: Codable, Equatable, Sendable {
 
     // Behavior
     public var pauseOnHover: Bool = false
-    public var allowDuplicateBypass: Bool = true
     public var maxMessagesPerChannel: Int = 2000
     public var showPerformanceHUD: Bool = false
     public var playHighlightSounds: Bool = true
@@ -90,7 +89,6 @@ public struct AppSettings: Codable, Equatable, Sendable {
         windowOpacity = try c.decodeIfPresent(Double.self, forKey: .windowOpacity) ?? d.windowOpacity
         showHypePulse = try c.decodeIfPresent(Bool.self, forKey: .showHypePulse) ?? d.showHypePulse
         pauseOnHover = try c.decodeIfPresent(Bool.self, forKey: .pauseOnHover) ?? d.pauseOnHover
-        allowDuplicateBypass = try c.decodeIfPresent(Bool.self, forKey: .allowDuplicateBypass) ?? d.allowDuplicateBypass
         maxMessagesPerChannel = try c.decodeIfPresent(Int.self, forKey: .maxMessagesPerChannel) ?? d.maxMessagesPerChannel
         showPerformanceHUD = try c.decodeIfPresent(Bool.self, forKey: .showPerformanceHUD) ?? d.showPerformanceHUD
         playHighlightSounds = try c.decodeIfPresent(Bool.self, forKey: .playHighlightSounds) ?? d.playHighlightSounds

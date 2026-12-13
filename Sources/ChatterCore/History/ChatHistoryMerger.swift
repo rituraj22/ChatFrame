@@ -34,9 +34,7 @@ public enum ChatHistoryMerger {
 
     @inline(__always)
     private static func normalizedBody(_ rawText: String) -> String {
-        rawText
-            .replacingOccurrences(of: ChatCommandParser.duplicateBypassSuffix, with: "")
-            .trimmingCharacters(in: .whitespacesAndNewlines)
+        rawText.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
     /// Merges `existing` messages with `incoming` messages into a deduplicated, chronologically sorted array,

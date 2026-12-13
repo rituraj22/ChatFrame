@@ -166,3 +166,7 @@ To display live chat, emotes, badges, and stream metadata, ChatFrame connects di
 ## License
 
 MIT License — see [LICENSE](LICENSE).
+
+---
+
+*ChatFrame is an independent open-source client and is not affiliated with or endorsed by Twitch Interactive, Inc.*

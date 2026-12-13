@@ -297,7 +297,6 @@ public struct SettingsView: View {
         VStack(alignment: .leading, spacing: 14) {
             sectionTitle("Scrolling & Input")
             Toggle("Pause chat scrolling on mouse hover (Chatterino mode)", isOn: $settingsStore.settings.pauseOnHover)
-            Toggle("Bypass Twitch duplicate message block (invisible suffix)", isOn: $settingsStore.settings.allowDuplicateBypass)
             Toggle("Play subtle alert sound on @mentions & highlights", isOn: $settingsStore.settings.playHighlightSounds)
             Toggle("Show Performance Telemetry HUD (⌥⌘P)", isOn: $settingsStore.settings.showPerformanceHUD)
 

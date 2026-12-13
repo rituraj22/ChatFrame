@@ -438,7 +438,6 @@ public final class ChatEngine: ObservableObject {
     private var lastTokenValidationAt: Date? = nil
     private var authGeneration: UInt64 = 0
     private var messagesInCurrentSecond: Int = 0
-    private var lastSentByChannel: [String: String] = [:]
     private var lastHighlightSoundTime: Date = .distantPast
 
     private var started = false
@@ -1278,11 +1277,7 @@ public final class ChatEngine: ObservableObject {
 
     public func sendUserInput(_ rawText: String, in channelName: String, leafID: UUID) {
         let key = channelName.lowercased()
-        let action = ChatCommandParser.parse(
-            input: rawText,
-            lastSentMessage: lastSentByChannel[key],
-            allowDuplicateBypass: settingsStore.settings.allowDuplicateBypass
-        )
+        let action = ChatCommandParser.parse(input: rawText)
 
         switch action {
         case .clearLocalChat:
@@ -1297,7 +1292,6 @@ public final class ChatEngine: ObservableObject {
             }
         case .sendText(let text):
             let replyMsg = replyingTo.removeValue(forKey: leafID)
-            lastSentByChannel[key] = text
 
             let account = settingsStore.activeAccount
             if account.isAnonymous {
@@ -2325,7 +2319,6 @@ public final class ChatEngine: ObservableObject {
             for ch in closedChannels {
                 channels.removeValue(forKey: ch)
                 backfilledChannels.remove(ch)
-                lastSentByChannel.removeValue(forKey: ch)
             }
             if !replyingTo.isEmpty {
                 replyingTo = replyingTo.filter { openLeafIDs.contains($0.key) }
