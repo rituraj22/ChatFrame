@@ -11,6 +11,7 @@ public struct UserCardPopover: View {
     public let metadataService: ChannelMetadataService
     public let emoteManager: EmoteManager
     public let animateEmotes: Bool
+    public let alternatingRowBackgrounds: Bool
     public let isHighlighted: Bool
     public let isIgnored: Bool
     public let loadRelationship: () async -> UserChannelRelationship?
@@ -42,6 +43,7 @@ public struct UserCardPopover: View {
         metadataService: ChannelMetadataService,
         emoteManager: EmoteManager,
         animateEmotes: Bool,
+        alternatingRowBackgrounds: Bool = true,
         isHighlighted: Bool,
         isIgnored: Bool,
         loadRelationship: @escaping () async -> UserChannelRelationship?,
@@ -59,6 +61,7 @@ public struct UserCardPopover: View {
         self.metadataService = metadataService
         self.emoteManager = emoteManager
         self.animateEmotes = animateEmotes
+        self.alternatingRowBackgrounds = alternatingRowBackgrounds
         self.isHighlighted = isHighlighted
         self.isIgnored = isIgnored
         self.loadRelationship = loadRelationship
@@ -341,7 +344,7 @@ public struct UserCardPopover: View {
                                         : nil
                                     UserCardHistoryRow(
                                         message: msg,
-                                        isAlt: idx % 2 == 1,
+                                        isAlt: alternatingRowBackgrounds && idx % 2 == 1,
                                         showChannel: historyScope == .global,
                                         channelColor: channelColor,
                                         searchHighlight: historySearch,

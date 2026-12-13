@@ -58,6 +58,7 @@ public final class UserCardPopoverPresenter: NSObject, NSPopoverDelegate {
             metadataService: engine.metadataService,
             emoteManager: engine.emoteManager,
             animateEmotes: settingsStore.settings.animateEmotes,
+            alternatingRowBackgrounds: settingsStore.settings.alternatingRowBackgrounds,
             isHighlighted: engine.isUserHighlighted(username),
             isIgnored: engine.isUserIgnored(username),
             loadRelationship: {

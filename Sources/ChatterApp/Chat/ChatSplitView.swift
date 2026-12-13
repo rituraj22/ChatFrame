@@ -215,6 +215,7 @@ public struct ChatSplitView: View {
                         metadataService: engine.metadataService,
                         emoteManager: engine.emoteManager,
                         animateEmotes: settingsStore.settings.animateEmotes,
+                        alternatingRowBackgrounds: settingsStore.settings.alternatingRowBackgrounds,
                         isHighlighted: engine.isUserHighlighted(user),
                         isIgnored: engine.isUserIgnored(user),
                         loadRelationship: {

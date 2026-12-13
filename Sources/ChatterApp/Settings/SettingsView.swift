@@ -267,7 +267,7 @@ public struct SettingsView: View {
                 .disabled(!settingsStore.settings.showTimestamps)
             Toggle("Use 24-hour clock", isOn: $settingsStore.settings.use24HourClock)
                 .disabled(!settingsStore.settings.showTimestamps)
-            Toggle("Alternating row backgrounds", isOn: $settingsStore.settings.alternatingRowBackgrounds)
+            Toggle("Alternating row backgrounds (striping)", isOn: $settingsStore.settings.alternatingRowBackgrounds)
             Toggle("Show user badges (Broadcaster, Mod, VIP, Sub)", isOn: $settingsStore.settings.showBadges)
             Toggle("Animate 7TV / BTTV / Twitch emotes", isOn: $settingsStore.settings.animateEmotes)
             Toggle("Auto-adjust username contrast (WCAG readability)", isOn: $settingsStore.settings.adjustUsernameContrast)

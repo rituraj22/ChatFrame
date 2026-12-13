@@ -483,7 +483,7 @@ public struct HistoryBrowserSheet: View {
                 ScrollView {
                     LazyVStack(alignment: .leading, spacing: 0) {
                         ForEach(Array(messages.enumerated()), id: \.element.id) { idx, msg in
-                            historyRow(msg, isAlt: idx % 2 == 1)
+                            historyRow(msg, isAlt: settingsStore.settings.alternatingRowBackgrounds && idx % 2 == 1)
                         }
                     }
                     .padding(.vertical, 4)
