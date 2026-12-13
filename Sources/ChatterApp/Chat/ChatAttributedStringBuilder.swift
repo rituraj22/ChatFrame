@@ -154,6 +154,11 @@ public final class ChatAttributedStringBuilder {
         return style
     }
 
+    public static func clearStaticImageCache() {
+        staticImageCache.removeAllObjects()
+        transparentPlaceholderCache.removeAll(keepingCapacity: false)
+    }
+
     private static func cachedStaticImage(key: String, cgImage: CGImage, size: NSSize) -> NSImage {
         let fullKey = "\(key):\(Int(size.width))x\(Int(size.height))" as NSString
         if let cached = staticImageCache.object(forKey: fullKey) {

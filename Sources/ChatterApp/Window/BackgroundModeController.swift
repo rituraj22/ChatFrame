@@ -70,6 +70,8 @@ public final class BackgroundModeController: NSObject, NSMenuDelegate, NSWindowD
             window.orderOut(nil)
         }
         engine.enterHeadlessBackgroundMode()
+        ChatAttributedStringBuilder.clearStaticImageCache()
+        NotificationCenter.default.post(name: .chatterDidEnterHeadlessBackgroundMode, object: nil)
     }
 
     /// Restores the main window from headless background mode and merges all background-logged messages.
@@ -91,6 +93,7 @@ public final class BackgroundModeController: NSObject, NSMenuDelegate, NSWindowD
             }
         }
 
+        NotificationCenter.default.post(name: .chatterDidExitHeadlessBackgroundMode, object: nil)
         NSApp.activate(ignoringOtherApps: true)
         if let win = mainWindow ?? NSApp.windows.first(where: { $0.canBecomeMain }) {
             win.makeKeyAndOrderFront(nil)

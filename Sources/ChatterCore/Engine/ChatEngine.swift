@@ -20,6 +20,15 @@ public final class ChannelPulseStore: ObservableObject {
     public init() {}
 }
 
+/// Isolated background-logging counters so headless IRC disk writes never fire
+/// `ChatEngine.objectWillChange` into mounted hidden windows.
+@MainActor
+public final class BackgroundLoggingStats: ObservableObject {
+    @Published public var loggedCounts: [String: Int] = [:]
+    @Published public var totalLogged: Int = 0
+    public init() {}
+}
+
 /// Describes the exact delta from the latest ChannelModel mutation for O(delta) incremental NSTableView updates.
 public struct ChannelUpdateDelta: Sendable, Equatable {
     public let revision: UInt64
@@ -404,8 +413,9 @@ public final class ChatEngine: ObservableObject {
     @Published public var zoomedLeafID: UUID? = nil // Temporarily maximizes a single split pane (⌘⇧↵)
     @Published public var isZenMode: Bool = false   // Pure frameless focus mode (⌘⇧Z)
     @Published public private(set) var isHeadlessBackgroundMode: Bool = false
-    @Published public private(set) var backgroundLoggedCounts: [String: Int] = [:] // channel -> count logged in background
-    @Published public private(set) var totalBackgroundLogged: Int = 0
+    public let backgroundStats = BackgroundLoggingStats()
+    public var backgroundLoggedCounts: [String: Int] { backgroundStats.loggedCounts }
+    public var totalBackgroundLogged: Int { backgroundStats.totalLogged }
     @Published public var replyingTo: [UUID: ChatMessage] = [:] // leafID -> message being replied to
     @Published public var requestedUserCard: (leafID: UUID, username: String)? = nil
     @Published public var toastMessage: String? = nil
@@ -916,6 +926,10 @@ public final class ChatEngine: ObservableObject {
         // Flush any pending UI batches first
         flushPendingBatches()
         Task { await historyStore.flushNow() }
+
+        // Release decoded emote CGImage buffers from RAM while headless (raw files remain in
+        // flat-file MediaCache on disk so restoring the window re-decodes emotes in milliseconds).
+        emoteManager.clearDecodedMediaCache()
 
         // Keep ONLY background-logged channels joined on Twitch IRC
         syncJoinedChannelsWithWorkspace()
@@ -2189,12 +2203,12 @@ public final class ChatEngine: ObservableObject {
 
         // Zero-render background logging path: persist directly to daily JSONL disk archive!
         if !directDiskBatch.isEmpty {
-            var nextCounts = backgroundLoggedCounts
+            var nextCounts = backgroundStats.loggedCounts
             for msg in directDiskBatch {
                 nextCounts[msg.channel, default: 0] += 1
             }
-            backgroundLoggedCounts = nextCounts
-            totalBackgroundLogged += directDiskBatch.count
+            backgroundStats.loggedCounts = nextCounts
+            backgroundStats.totalLogged += directDiskBatch.count
             let toPersist = directDiskBatch
             Task { [historyStore] in
                 await historyStore.enqueuePersist(toPersist)

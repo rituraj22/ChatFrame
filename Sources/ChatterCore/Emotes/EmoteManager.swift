@@ -243,6 +243,16 @@ final class EmoteMediaLRUCache: @unchecked Sendable {
         }
     }
 
+    /// Releases all decoded RAM frames (used when entering headless background logging mode).
+    func removeAll() {
+        lock.withLock { state in
+            state.map.removeAll(keepingCapacity: false)
+            state.head = nil
+            state.tail = nil
+            state.totalBytes = 0
+        }
+    }
+
     func stats() -> EmoteCacheStats {
         lock.withLock { s in
             EmoteCacheStats(hits: s.hits, misses: s.misses, cachedCount: s.map.count)
@@ -844,6 +854,11 @@ public final class EmoteManager: @unchecked Sendable {
     @discardableResult
     public func evictIdleMedia(olderThan maxIdleSeconds: TimeInterval = 600) -> Int {
         mediaCache.evictIdleEntries(olderThan: maxIdleSeconds)
+    }
+
+    /// Releases all decoded emote CGImage frames from RAM while preserving disk `MediaCache` & `CatalogCache`.
+    public func clearDecodedMediaCache() {
+        mediaCache.removeAll()
     }
 
     /// Requests decoded media for an emote or badge URL. Returns immediately if cached, or fetches & decodes asynchronously.

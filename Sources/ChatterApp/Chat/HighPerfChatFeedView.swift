@@ -841,6 +841,11 @@ private final class ChatMessageCellView: NSTableCellView {
 
     var message: ChatMessage? { currentMessage }
 
+    func releaseMediaForBackgroundMode() {
+        textView.clearEmoteOverlays()
+        textView.textStorage?.setAttributedString(NSAttributedString())
+    }
+
     private static let bookmarkAmberColor = RGBColor(hex: "#F59E0B").nsColor
     private static let bookmarkBadgeImage = NSImage(
         systemSymbolName: "bookmark.fill",
@@ -1573,10 +1578,47 @@ public final class ChatFeedContainerView: NSView, NSTableViewDataSource, NSTable
             name: NSApplication.didResignActiveNotification,
             object: nil
         )
+        NotificationCenter.default.addObserver(
+            self,
+            selector: #selector(handleDidEnterHeadlessBackgroundMode),
+            name: .chatterDidEnterHeadlessBackgroundMode,
+            object: nil
+        )
+        NotificationCenter.default.addObserver(
+            self,
+            selector: #selector(handleDidExitHeadlessBackgroundMode),
+            name: .chatterDidExitHeadlessBackgroundMode,
+            object: nil
+        )
     }
 
     @objc private func handleAppResignActive() {
         clearActiveHover()
+    }
+
+    @objc private func handleDidEnterHeadlessBackgroundMode() {
+        clearActiveHover()
+        mediaReloadWorkItem?.cancel()
+        mediaReloadWorkItem = nil
+        pendingMediaFlushDeadline = nil
+        pendingLoadedMediaKeys.removeAll(keepingCapacity: true)
+        pendingWildcardMediaReload = false
+        invalidateAllCaches()
+        tableView.enumerateAvailableRowViews { rowView, _ in
+            if let cell = rowView.view(atColumn: 0) as? ChatMessageCellView {
+                cell.releaseMediaForBackgroundMode()
+            }
+        }
+    }
+
+    @objc private func handleDidExitHeadlessBackgroundMode() {
+        invalidateAllCaches()
+        if !isTabVisible {
+            needsSyncOnBecomeVisible = true
+            return
+        }
+        fullReloadPreservingScroll(wasAtBottom: !isEffectivelyPaused, channelChanged: false)
+        EmoteAnimationClock.shared.resumeIfNeeded()
     }
 
     @objc private func handleBookmarksDidChange() {
@@ -2811,4 +2853,6 @@ public final class ChatFeedContainerView: NSView, NSTableViewDataSource, NSTable
 
 public extension Notification.Name {
     static let chatterEmoteMediaLoaded = Notification.Name("com.chatter.emoteMediaLoaded")
+    static let chatterDidEnterHeadlessBackgroundMode = Notification.Name("com.chatter.didEnterHeadlessBackgroundMode")
+    static let chatterDidExitHeadlessBackgroundMode = Notification.Name("com.chatter.didExitHeadlessBackgroundMode")
 }

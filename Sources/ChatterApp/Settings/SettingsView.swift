@@ -402,7 +402,6 @@ public struct SettingsView: View {
             if !settingsStore.settings.backgroundLoggedChannels.isEmpty {
                 VStack(spacing: 5) {
                     ForEach(settingsStore.settings.backgroundLoggedChannels, id: \.self) { ch in
-                        let count = engine.backgroundLoggedCounts[ch] ?? 0
                         HStack {
                             Circle()
                                 .fill(settingsStore.settings.pauseBackgroundLogging ? Color.orange : Color.green)
@@ -411,11 +410,7 @@ public struct SettingsView: View {
                                 .font(.system(size: 12.5, weight: .semibold))
                                 .foregroundStyle(Color(rgb: palette.primaryText))
                             Spacer()
-                            if count > 0 {
-                                Text("\(count) logged")
-                                    .font(.system(size: 10.5, design: .monospaced))
-                                    .foregroundStyle(Color(rgb: palette.secondaryText))
-                            }
+                            BackgroundLoggedCountBadge(stats: engine.backgroundStats, channel: ch, palette: palette)
                             Button {
                                 engine.removeBackgroundLoggedChannel(ch)
                             } label: {
@@ -985,6 +980,21 @@ private struct FlowChipsView: View {
                 .background(Color(rgb: palette.elevatedSurface), in: Capsule())
                 .foregroundStyle(Color(rgb: palette.primaryText))
             }
+        }
+    }
+}
+
+private struct BackgroundLoggedCountBadge: View {
+    @ObservedObject var stats: BackgroundLoggingStats
+    let channel: String
+    let palette: ThemePalette
+
+    var body: some View {
+        let count = stats.loggedCounts[channel] ?? 0
+        if count > 0 {
+            Text("\(count) logged")
+                .font(.system(size: 10.5, design: .monospaced))
+                .foregroundStyle(Color(rgb: palette.secondaryText))
         }
     }
 }

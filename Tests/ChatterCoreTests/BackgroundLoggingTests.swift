@@ -1,4 +1,5 @@
 import XCTest
+import Combine
 @testable import ChatterCore
 
 final class BackgroundLoggingTests: XCTestCase {
@@ -33,7 +34,14 @@ final class BackgroundLoggingTests: XCTestCase {
         let irc2 = IRCMessage.parse("@display-name=ViewerTwo;id=bg-msg-2;tmi-sent-ts=1797000002000 :viewertwo!v@h PRIVMSG #caedrel :Zero rendering overhead")!
         let ircIgnored = IRCMessage.parse("@display-name=Other;id=bg-ign-1;tmi-sent-ts=1797000003000 :other!o@h PRIVMSG #untracked :Should not be logged")!
 
+        var engineObjectWillChangeCount = 0
+        let cancellable = engine.objectWillChange.sink {
+            engineObjectWillChangeCount += 1
+        }
+        defer { cancellable.cancel() }
+
         engine.ingestIRCBatch([irc1, irc2, ircIgnored])
+        XCTAssertEqual(engineObjectWillChangeCount, 0, "Headless background logging must not fire ChatEngine.objectWillChange")
         XCTAssertEqual(engine.totalBackgroundLogged, 2)
         XCTAssertEqual(engine.backgroundLoggedCounts["caedrel"], 2)
         XCTAssertNil(engine.channels["caedrel"]) // Still zero UI model!
