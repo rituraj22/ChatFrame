@@ -43,7 +43,11 @@ if [[ -d "$ICON_BUNDLE" ]] && xcrun --find actool >/dev/null 2>&1; then
         --target-device mac \
         --minimum-deployment-target 14.0 \
         --platform macosx; then
-        ICON_COMPILED=1
+        if [[ -f "$APP_BUNDLE/Contents/Resources/Assets.car" || -f "$APP_BUNDLE/Contents/Resources/AppIcon.icns" ]]; then
+            ICON_COMPILED=1
+        else
+            echo "⚠️ actool exited 0 but produced no icon files (Xcode < 26); falling back to generate_icon.swift..."
+        fi
     else
         echo "⚠️ actool could not compile .icon bundle on this Xcode; falling back to generate_icon.swift..."
     fi
@@ -55,6 +59,17 @@ if [[ "$ICON_COMPILED" -eq 0 ]]; then
     swift "$ROOT_DIR/Scripts/generate_icon.swift" "$ICONSET_DIR"
     iconutil -c icns "$ICONSET_DIR" -o "$APP_BUNDLE/Contents/Resources/AppIcon.icns"
     rm -rf "$ICONSET_DIR"
+fi
+
+if [[ ! -f "$APP_BUNDLE/Contents/Resources/AppIcon.icns" && ! -f "$APP_BUNDLE/Contents/Resources/Assets.car" ]]; then
+    echo "❌ Failed to compile or generate app icon in $APP_BUNDLE/Contents/Resources"
+    exit 1
+fi
+
+ICON_NAME_PLIST=""
+if [[ -f "$APP_BUNDLE/Contents/Resources/Assets.car" ]]; then
+    ICON_NAME_PLIST="    <key>CFBundleIconName</key>
+    <string>AppIcon</string>"
 fi
 
 cat > "$APP_BUNDLE/Contents/Info.plist" << EOF
@@ -70,8 +85,7 @@ cat > "$APP_BUNDLE/Contents/Info.plist" << EOF
     <string>ChatFrame</string>
     <key>CFBundleIconFile</key>
     <string>AppIcon</string>
-    <key>CFBundleIconName</key>
-    <string>AppIcon</string>
+${ICON_NAME_PLIST}
     <key>CFBundleIdentifier</key>
     <string>xyz.rituraj.chatframe</string>
     <key>CFBundleInfoDictionaryVersion</key>
