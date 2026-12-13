@@ -347,9 +347,13 @@ public final class EmoteManager: @unchecked Sendable {
     private var globalBadges: [String: ChatBadge] = [:]        // "setID/version" -> ChatBadge
     private var channelBadges: [String: [String: ChatBadge]] = [:]
 
-    private var loadedChannels: Set<String> = []
-    private var inFlightChannelTasks: [String: Task<Void, Never>] = [:]
-    private var globalsLoaded = false
+    private enum CatalogSource: Hashable, CaseIterable {
+        case sevenTV, bttv, ffz, twitch, badges
+    }
+
+    private var loadedChannelSources: [String: Set<CatalogSource>] = [:]
+    private var inFlightChannelTasks: [String: Task<Bool, Never>] = [:]
+    private var loadedGlobalSources: Set<CatalogSource> = []
     private var inFlightGlobalsTask: Task<Void, Never>?
 
     private var inFlightMedia: [String: [(@Sendable (DecodedEmoteMedia?) -> Void)]] = [:]
@@ -370,7 +374,7 @@ public final class EmoteManager: @unchecked Sendable {
         attributes: .concurrent
     )
 
-    private static let maxJSONBytes = 8 * 1024 * 1024
+    private static let maxJSONBytes = 16 * 1024 * 1024
     private static let maxMediaBytes = 12 * 1024 * 1024
     private static let transientFailureCooldown: TimeInterval = 15
     private static let permanentFailureCooldown: TimeInterval = 300
@@ -385,8 +389,8 @@ public final class EmoteManager: @unchecked Sendable {
         config.urlCache = URLCache(memoryCapacity: 32 * 1024 * 1024, diskCapacity: 128 * 1024 * 1024)
         config.requestCachePolicy = .returnCacheDataElseLoad
         config.httpMaximumConnectionsPerHost = 10
-        config.timeoutIntervalForRequest = 12
-        config.timeoutIntervalForResource = 25
+        config.timeoutIntervalForRequest = 20
+        config.timeoutIntervalForResource = 45
         self.session = URLSession(configuration: config)
     }
 
@@ -695,31 +699,40 @@ public final class EmoteManager: @unchecked Sendable {
     // MARK: - Global Emote & Badge Loading
 
     public func loadGlobalsIfNeeded() async {
-        // Coalesce concurrent callers onto a single in-flight Task so nobody reads an empty map mid-fetch.
+        // Coalesce concurrent callers onto a single in-flight Task and track per-provider completion
+        // so a transient 7TV timeout is never permanently masked by BTTV/FFZ succeeding.
         let taskToAwait: Task<Void, Never>? = stateQueue.sync(flags: .barrier) { () -> Task<Void, Never>? in
-            if self.globalsLoaded { return nil }
+            let allSources = Set(CatalogSource.allCases)
+            if self.loadedGlobalSources == allSources { return nil }
             if let existing = self.inFlightGlobalsTask { return existing }
+            let missing = allSources.subtracting(self.loadedGlobalSources)
             let task = Task { [weak self] in
                 guard let self else { return }
-                async let sevenTV = self.fetch7TVGlobalEmotes()
-                async let bttv = self.fetchBTTVGlobalEmotes()
-                async let ffz = self.fetchFFZGlobalEmotes()
-                async let twitchGlobal = self.fetchIVRTwitchGlobalEmotes()
-                async let badges = self.fetchIVRGlobalBadges()
+                async let sevenTV: (emotes: [Emote], done: Bool) = missing.contains(.sevenTV) ? self.fetch7TVGlobalEmotes() : ([], false)
+                async let bttv: (emotes: [Emote], done: Bool) = missing.contains(.bttv) ? self.fetchBTTVGlobalEmotes() : ([], false)
+                async let ffz: (emotes: [Emote], done: Bool) = missing.contains(.ffz) ? self.fetchFFZGlobalEmotes() : ([], false)
+                async let twitchGlobal: (emotes: [Emote], done: Bool) = missing.contains(.twitch) ? self.fetchIVRTwitchGlobalEmotes() : ([], false)
+                async let badges: (badges: [String: ChatBadge], done: Bool) = missing.contains(.badges) ? self.fetchIVRGlobalBadges() : ([:], false)
 
-                let (stvList, bttvList, ffzList, twitchGlobalList, badgeDict) = await (sevenTV, bttv, ffz, twitchGlobal, badges)
-                let loadedAny = !stvList.isEmpty || !bttvList.isEmpty || !ffzList.isEmpty || !twitchGlobalList.isEmpty || !badgeDict.isEmpty
+                let (stvRes, bttvRes, ffzRes, twitchRes, badgeRes) = await (sevenTV, bttv, ffz, twitchGlobal, badges)
 
                 self.stateQueue.sync(flags: .barrier) {
                     // Precedence: 7TV > BTTV > FFZ (standard Chatterino feel)
-                    for emote in ffzList { self.globalEmotes[emote.code] = emote }
-                    for emote in bttvList { self.globalEmotes[emote.code] = emote }
-                    for emote in stvList { self.globalEmotes[emote.code] = emote }
-                    for emote in twitchGlobalList { self.twitchGlobalEmotes[emote.code] = emote }
-                    for (k, v) in badgeDict { self.globalBadges[k] = v }
-                    if loadedAny {
-                        self.globalsLoaded = true
+                    for emote in ffzRes.emotes where self.globalEmotes[emote.code]?.provider != .sevenTV && self.globalEmotes[emote.code]?.provider != .bttv {
+                        self.globalEmotes[emote.code] = emote
                     }
+                    for emote in bttvRes.emotes where self.globalEmotes[emote.code]?.provider != .sevenTV {
+                        self.globalEmotes[emote.code] = emote
+                    }
+                    for emote in stvRes.emotes { self.globalEmotes[emote.code] = emote }
+                    for emote in twitchRes.emotes { self.twitchGlobalEmotes[emote.code] = emote }
+                    for (k, v) in badgeRes.badges { self.globalBadges[k] = v }
+
+                    if stvRes.done { self.loadedGlobalSources.insert(.sevenTV) }
+                    if bttvRes.done { self.loadedGlobalSources.insert(.bttv) }
+                    if ffzRes.done { self.loadedGlobalSources.insert(.ffz) }
+                    if twitchRes.done { self.loadedGlobalSources.insert(.twitch) }
+                    if badgeRes.done { self.loadedGlobalSources.insert(.badges) }
                     self.inFlightGlobalsTask = nil
                 }
             }
@@ -730,73 +743,98 @@ public final class EmoteManager: @unchecked Sendable {
     }
 
     /// Loads channel-specific Twitch, 7TV, BTTV, FFZ emotes and Twitch channel badges using roomID.
-    public func loadChannelResources(channel: String, roomID: String) async {
+    /// Returns `true` if all providers completed (200 or permanent 404); `false` if any provider had a transient failure and should be retried.
+    @discardableResult
+    public func loadChannelResources(channel: String, roomID: String) async -> Bool {
         let key = TwitchChannel.normalize(channel)
-        guard !key.isEmpty, TwitchChannel.isValidRoomID(roomID) else { return }
+        guard !key.isEmpty, TwitchChannel.isValidRoomID(roomID) else { return true }
         let loadKey = "\(key):\(roomID)"
 
-        let taskToAwait: Task<Void, Never>? = stateQueue.sync(flags: .barrier) { () -> Task<Void, Never>? in
-            if self.loadedChannels.contains(loadKey) { return nil }
+        let taskToAwait: Task<Bool, Never>? = stateQueue.sync(flags: .barrier) { () -> Task<Bool, Never>? in
+            let allSources = Set(CatalogSource.allCases)
+            let alreadyLoaded = self.loadedChannelSources[loadKey] ?? []
+            if alreadyLoaded == allSources { return nil }
             if let existing = self.inFlightChannelTasks[loadKey] { return existing }
-            let task = Task { [weak self] in
-                guard let self else { return }
-                async let sevenTV = self.fetch7TVChannelEmotes(roomID: roomID)
-                async let bttv = self.fetchBTTVChannelEmotes(roomID: roomID)
-                async let ffz = self.fetchFFZChannelEmotes(roomID: roomID)
-                async let twitchCh = self.fetchIVRTwitchChannelEmotes(channel: key)
-                async let badges = self.fetchIVRChannelBadges(roomID: roomID)
+            let missing = allSources.subtracting(alreadyLoaded)
+            let task = Task { [weak self] () -> Bool in
+                guard let self else { return true }
+                async let sevenTV: (emotes: [Emote], done: Bool) = missing.contains(.sevenTV) ? self.fetch7TVChannelEmotes(roomID: roomID) : ([], false)
+                async let bttv: (emotes: [Emote], done: Bool) = missing.contains(.bttv) ? self.fetchBTTVChannelEmotes(roomID: roomID) : ([], false)
+                async let ffz: (emotes: [Emote], done: Bool) = missing.contains(.ffz) ? self.fetchFFZChannelEmotes(roomID: roomID) : ([], false)
+                async let twitchCh: (emotes: [Emote], done: Bool) = missing.contains(.twitch) ? self.fetchIVRTwitchChannelEmotes(channel: key) : ([], false)
+                async let badges: (badges: [String: ChatBadge], done: Bool) = missing.contains(.badges) ? self.fetchIVRChannelBadges(roomID: roomID) : ([:], false)
 
-                let (stvList, bttvList, ffzList, twitchList, badgeDict) = await (sevenTV, bttv, ffz, twitchCh, badges)
-                let loadedAny = !stvList.isEmpty || !bttvList.isEmpty || !ffzList.isEmpty || !twitchList.isEmpty || !badgeDict.isEmpty
+                let (stvRes, bttvRes, ffzRes, twitchRes, badgeRes) = await (sevenTV, bttv, ffz, twitchCh, badges)
 
-                self.stateQueue.sync(flags: .barrier) {
+                return self.stateQueue.sync(flags: .barrier) {
                     var dict = self.channelEmotes[key] ?? [:]
-                    for emote in ffzList { dict[emote.code] = emote }
-                    for emote in bttvList { dict[emote.code] = emote }
-                    for emote in stvList { dict[emote.code] = emote }
+                    for emote in ffzRes.emotes where dict[emote.code]?.provider != .sevenTV && dict[emote.code]?.provider != .bttv {
+                        dict[emote.code] = emote
+                    }
+                    for emote in bttvRes.emotes where dict[emote.code]?.provider != .sevenTV {
+                        dict[emote.code] = emote
+                    }
+                    for emote in stvRes.emotes { dict[emote.code] = emote }
                     self.channelEmotes[key] = dict
 
-                    if !twitchList.isEmpty {
+                    if !twitchRes.emotes.isEmpty {
                         var tDict = self.twitchChannelEmotes[key] ?? [:]
-                        for emote in twitchList { tDict[emote.code] = emote }
+                        for emote in twitchRes.emotes { tDict[emote.code] = emote }
                         self.twitchChannelEmotes[key] = tDict
                     }
 
-                    if !badgeDict.isEmpty {
+                    if !badgeRes.badges.isEmpty {
                         var chBadges = self.channelBadges[key] ?? [:]
-                        for (bk, bv) in badgeDict { chBadges[bk] = bv }
+                        for (bk, bv) in badgeRes.badges { chBadges[bk] = bv }
                         self.channelBadges[key] = chBadges
                     }
 
-                    if loadedAny {
-                        self.loadedChannels.insert(loadKey)
-                    }
+                    var completed = self.loadedChannelSources[loadKey] ?? []
+                    if stvRes.done { completed.insert(.sevenTV) }
+                    if bttvRes.done { completed.insert(.bttv) }
+                    if ffzRes.done { completed.insert(.ffz) }
+                    if twitchRes.done { completed.insert(.twitch) }
+                    if badgeRes.done { completed.insert(.badges) }
+                    self.loadedChannelSources[loadKey] = completed
                     self.inFlightChannelTasks.removeValue(forKey: loadKey)
+                    return completed == allSources
                 }
             }
             self.inFlightChannelTasks[loadKey] = task
             return task
         }
-        await taskToAwait?.value
+        return await taskToAwait?.value ?? true
     }
 
     // MARK: - 7TV v3 API
 
-    private func fetch7TVGlobalEmotes() async -> [Emote] {
-        guard let url = URL(string: "https://7tv.io/v3/emote-sets/global") else { return [] }
-        guard let data = await fetchData(url) else { return [] }
-        return parse7TVEmoteSet(data: data, isGlobal: true)
+    private func fetch7TVGlobalEmotes() async -> (emotes: [Emote], done: Bool) {
+        guard let url = URL(string: "https://7tv.io/v3/emote-sets/global") else { return ([], true) }
+        switch await fetchJSONData(url) {
+        case .data(let data):
+            return (parse7TVEmoteSet(data: data, isGlobal: true), true)
+        case .notFound:
+            return ([], true)
+        case .transientFailure:
+            return ([], false)
+        }
     }
 
-    private func fetch7TVChannelEmotes(roomID: String) async -> [Emote] {
-        guard let url = URL(string: "https://7tv.io/v3/users/twitch/\(roomID)") else { return [] }
-        guard let data = await fetchData(url) else { return [] }
-        guard let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-              let emoteSet = root["emote_set"] as? [String: Any],
-              let emotesArray = emoteSet["emotes"] as? [[String: Any]] else {
-            return []
+    private func fetch7TVChannelEmotes(roomID: String) async -> (emotes: [Emote], done: Bool) {
+        guard let url = URL(string: "https://7tv.io/v3/users/twitch/\(roomID)") else { return ([], true) }
+        switch await fetchJSONData(url) {
+        case .data(let data):
+            guard let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                  let emoteSet = root["emote_set"] as? [String: Any],
+                  let emotesArray = emoteSet["emotes"] as? [[String: Any]] else {
+                return ([], true)
+            }
+            return (parse7TVEmoteList(emotesArray, isGlobal: false), true)
+        case .notFound:
+            return ([], true)
+        case .transientFailure:
+            return ([], false)
         }
-        return parse7TVEmoteList(emotesArray, isGlobal: false)
     }
 
     private func parse7TVEmoteSet(data: Data, isGlobal: Bool) -> [Emote] {
@@ -866,29 +904,37 @@ public final class EmoteManager: @unchecked Sendable {
 
     // MARK: - BTTV v3 API
 
-    private func fetchBTTVGlobalEmotes() async -> [Emote] {
-        guard let url = URL(string: "https://api.betterttv.net/3/cached/emotes/global") else { return [] }
-        guard let data = await fetchData(url),
-              let items = try? JSONSerialization.jsonObject(with: data) as? [[String: Any]] else {
-            return []
+    private func fetchBTTVGlobalEmotes() async -> (emotes: [Emote], done: Bool) {
+        guard let url = URL(string: "https://api.betterttv.net/3/cached/emotes/global") else { return ([], true) }
+        switch await fetchJSONData(url) {
+        case .data(let data):
+            guard let items = try? JSONSerialization.jsonObject(with: data) as? [[String: Any]] else { return ([], true) }
+            return (parseBTTVList(items, isGlobal: true), true)
+        case .notFound:
+            return ([], true)
+        case .transientFailure:
+            return ([], false)
         }
-        return parseBTTVList(items, isGlobal: true)
     }
 
-    private func fetchBTTVChannelEmotes(roomID: String) async -> [Emote] {
-        guard let url = URL(string: "https://api.betterttv.net/3/cached/users/twitch/\(roomID)") else { return [] }
-        guard let data = await fetchData(url),
-              let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
-            return []
+    private func fetchBTTVChannelEmotes(roomID: String) async -> (emotes: [Emote], done: Bool) {
+        guard let url = URL(string: "https://api.betterttv.net/3/cached/users/twitch/\(roomID)") else { return ([], true) }
+        switch await fetchJSONData(url) {
+        case .data(let data):
+            guard let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return ([], true) }
+            var emotes: [Emote] = []
+            if let channel = root["channelEmotes"] as? [[String: Any]] {
+                emotes.append(contentsOf: parseBTTVList(channel, isGlobal: false))
+            }
+            if let shared = root["sharedEmotes"] as? [[String: Any]] {
+                emotes.append(contentsOf: parseBTTVList(shared, isGlobal: false))
+            }
+            return (emotes, true)
+        case .notFound:
+            return ([], true)
+        case .transientFailure:
+            return ([], false)
         }
-        var emotes: [Emote] = []
-        if let channel = root["channelEmotes"] as? [[String: Any]] {
-            emotes.append(contentsOf: parseBTTVList(channel, isGlobal: false))
-        }
-        if let shared = root["sharedEmotes"] as? [[String: Any]] {
-            emotes.append(contentsOf: parseBTTVList(shared, isGlobal: false))
-        }
-        return emotes
     }
 
     private func parseBTTVList(_ items: [[String: Any]], isGlobal: Bool) -> [Emote] {
@@ -918,39 +964,51 @@ public final class EmoteManager: @unchecked Sendable {
 
     // MARK: - FFZ v1 API
 
-    private func fetchFFZGlobalEmotes() async -> [Emote] {
-        guard let url = URL(string: "https://api.frankerfacez.com/v1/set/global") else { return [] }
-        guard let data = await fetchData(url),
-              let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-              let defaultSets = root["default_sets"] as? [Int],
-              let sets = root["sets"] as? [String: Any] else {
-            return []
-        }
-        var emotes: [Emote] = []
-        for setID in defaultSets {
-            if let setObj = sets["\(setID)"] as? [String: Any],
-               let emoticons = setObj["emoticons"] as? [[String: Any]] {
-                emotes.append(contentsOf: parseFFZList(emoticons, isGlobal: true))
+    private func fetchFFZGlobalEmotes() async -> (emotes: [Emote], done: Bool) {
+        guard let url = URL(string: "https://api.frankerfacez.com/v1/set/global") else { return ([], true) }
+        switch await fetchJSONData(url) {
+        case .data(let data):
+            guard let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                  let defaultSets = root["default_sets"] as? [Int],
+                  let sets = root["sets"] as? [String: Any] else {
+                return ([], true)
             }
+            var emotes: [Emote] = []
+            for setID in defaultSets {
+                if let setObj = sets["\(setID)"] as? [String: Any],
+                   let emoticons = setObj["emoticons"] as? [[String: Any]] {
+                    emotes.append(contentsOf: parseFFZList(emoticons, isGlobal: true))
+                }
+            }
+            return (emotes, true)
+        case .notFound:
+            return ([], true)
+        case .transientFailure:
+            return ([], false)
         }
-        return emotes
     }
 
-    private func fetchFFZChannelEmotes(roomID: String) async -> [Emote] {
-        guard let url = URL(string: "https://api.frankerfacez.com/v1/room/id/\(roomID)") else { return [] }
-        guard let data = await fetchData(url),
-              let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-              let sets = root["sets"] as? [String: Any] else {
-            return []
-        }
-        var emotes: [Emote] = []
-        for (_, value) in sets {
-            if let setObj = value as? [String: Any],
-               let emoticons = setObj["emoticons"] as? [[String: Any]] {
-                emotes.append(contentsOf: parseFFZList(emoticons, isGlobal: false))
+    private func fetchFFZChannelEmotes(roomID: String) async -> (emotes: [Emote], done: Bool) {
+        guard let url = URL(string: "https://api.frankerfacez.com/v1/room/id/\(roomID)") else { return ([], true) }
+        switch await fetchJSONData(url) {
+        case .data(let data):
+            guard let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                  let sets = root["sets"] as? [String: Any] else {
+                return ([], true)
             }
+            var emotes: [Emote] = []
+            for (_, value) in sets {
+                if let setObj = value as? [String: Any],
+                   let emoticons = setObj["emoticons"] as? [[String: Any]] {
+                    emotes.append(contentsOf: parseFFZList(emoticons, isGlobal: false))
+                }
+            }
+            return (emotes, true)
+        case .notFound:
+            return ([], true)
+        case .transientFailure:
+            return ([], false)
         }
-        return emotes
     }
 
     private func parseFFZList(_ items: [[String: Any]], isGlobal: Bool) -> [Emote] {
@@ -982,18 +1040,30 @@ public final class EmoteManager: @unchecked Sendable {
 
     // MARK: - IVR Twitch Channel & Global Emotes API
 
-    private func fetchIVRTwitchChannelEmotes(channel: String) async -> [Emote] {
+    private func fetchIVRTwitchChannelEmotes(channel: String) async -> (emotes: [Emote], done: Bool) {
         guard let clean = TwitchChannel.validLogin(channel),
               let encoded = SafeURL.encodePathSegment(clean),
-              let url = URL(string: "https://api.ivr.fi/v2/twitch/emotes/channel/\(encoded)") else { return [] }
-        guard let data = await fetchData(url) else { return [] }
-        return Self.parseIVRTwitchChannelEmotes(data: data)
+              let url = URL(string: "https://api.ivr.fi/v2/twitch/emotes/channel/\(encoded)") else { return ([], true) }
+        switch await fetchJSONData(url) {
+        case .data(let data):
+            return (Self.parseIVRTwitchChannelEmotes(data: data), true)
+        case .notFound:
+            return ([], true)
+        case .transientFailure:
+            return ([], false)
+        }
     }
 
-    private func fetchIVRTwitchGlobalEmotes() async -> [Emote] {
-        guard let url = URL(string: "https://api.ivr.fi/v2/twitch/emotes/sets?set_id=0") else { return [] }
-        guard let data = await fetchData(url) else { return [] }
-        return Self.parseIVRTwitchEmoteSets(data: data, isGlobal: true)
+    private func fetchIVRTwitchGlobalEmotes() async -> (emotes: [Emote], done: Bool) {
+        guard let url = URL(string: "https://api.ivr.fi/v2/twitch/emotes/sets?set_id=0") else { return ([], true) }
+        switch await fetchJSONData(url) {
+        case .data(let data):
+            return (Self.parseIVRTwitchEmoteSets(data: data, isGlobal: true), true)
+        case .notFound:
+            return ([], true)
+        case .transientFailure:
+            return ([], false)
+        }
     }
 
     public static func parseIVRTwitchChannelEmotes(data: Data) -> [Emote] {
@@ -1058,16 +1128,28 @@ public final class EmoteManager: @unchecked Sendable {
 
     // MARK: - IVR Twitch Badges API
 
-    private func fetchIVRGlobalBadges() async -> [String: ChatBadge] {
-        guard let url = URL(string: "https://api.ivr.fi/v2/twitch/badges/global") else { return [:] }
-        guard let data = await fetchData(url) else { return [:] }
-        return parseIVRBadges(data: data)
+    private func fetchIVRGlobalBadges() async -> (badges: [String: ChatBadge], done: Bool) {
+        guard let url = URL(string: "https://api.ivr.fi/v2/twitch/badges/global") else { return ([:], true) }
+        switch await fetchJSONData(url) {
+        case .data(let data):
+            return (parseIVRBadges(data: data), true)
+        case .notFound:
+            return ([:], true)
+        case .transientFailure:
+            return ([:], false)
+        }
     }
 
-    private func fetchIVRChannelBadges(roomID: String) async -> [String: ChatBadge] {
-        guard let url = URL(string: "https://api.ivr.fi/v2/twitch/badges/channel?id=\(roomID)") else { return [:] }
-        guard let data = await fetchData(url) else { return [:] }
-        return parseIVRBadges(data: data)
+    private func fetchIVRChannelBadges(roomID: String) async -> (badges: [String: ChatBadge], done: Bool) {
+        guard let url = URL(string: "https://api.ivr.fi/v2/twitch/badges/channel?id=\(roomID)") else { return ([:], true) }
+        switch await fetchJSONData(url) {
+        case .data(let data):
+            return (parseIVRBadges(data: data), true)
+        case .notFound:
+            return ([:], true)
+        case .transientFailure:
+            return ([:], false)
+        }
     }
 
     private func parseIVRBadges(data: Data) -> [String: ChatBadge] {
@@ -1090,21 +1172,42 @@ public final class EmoteManager: @unchecked Sendable {
         return dict
     }
 
-    private func fetchData(_ url: URL) async -> Data? {
-        var req = URLRequest(url: url)
-        // Always respect HTTP caching headers for dynamic emote/badge catalog JSON rather than serving stale cache forever.
-        req.cachePolicy = .useProtocolCachePolicy
-        req.setValue("ChatFrame-macOS/1.0", forHTTPHeaderField: "User-Agent")
-        do {
-            let (data, response) = try await session.data(for: req)
-            if let http = response as? HTTPURLResponse,
-               (200..<300).contains(http.statusCode),
-               data.count <= Self.maxJSONBytes {
-                return data
+    private enum JSONFetchResult: Sendable {
+        case data(Data)
+        case notFound
+        case transientFailure
+    }
+
+    private func fetchJSONData(_ url: URL) async -> JSONFetchResult {
+        let maxRetries = 2
+        for attempt in 0...maxRetries {
+            if attempt > 0 {
+                let baseMs: UInt64 = attempt == 1 ? 450 : 1200
+                let jitterMs = UInt64.random(in: 0...250)
+                try? await Task.sleep(nanoseconds: (baseMs + jitterMs) * 1_000_000)
             }
-            return nil
-        } catch {
-            return nil
+            var req = URLRequest(url: url)
+            // Always respect HTTP caching headers for dynamic emote/badge catalog JSON rather than serving stale cache forever.
+            req.cachePolicy = attempt == 0 ? .useProtocolCachePolicy : .reloadIgnoringLocalCacheData
+            req.timeoutInterval = 25
+            req.setValue("ChatFrame-macOS/1.0", forHTTPHeaderField: "User-Agent")
+            req.setValue("gzip, deflate, br", forHTTPHeaderField: "Accept-Encoding")
+            do {
+                let (data, response) = try await session.data(for: req)
+                guard let http = response as? HTTPURLResponse else { continue }
+                if (200..<300).contains(http.statusCode), data.count <= Self.maxJSONBytes {
+                    return .data(data)
+                }
+                if Self.isPermanentMissingHTTPStatus(http.statusCode) {
+                    return .notFound
+                }
+                if !Self.isTransientHTTPStatus(http.statusCode) {
+                    return .transientFailure
+                }
+            } catch {
+                continue
+            }
         }
+        return .transientFailure
     }
 }

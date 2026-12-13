@@ -601,8 +601,11 @@ public final class ChatEngine: ObservableObject {
                 if needsJoin {
                     await self.ircClient.join(channel: key)
                 }
-                await self.loadMetadataAndEmotes(for: key)
-                await self.loadInitialHistory(for: key)
+                // Run channel metadata/emote loading concurrently with history backfill so a slow
+                // 7TV catalog response never blocks initial chat messages from appearing.
+                async let metaTask: Void = self.loadMetadataAndEmotes(for: key)
+                async let histTask: Void = self.loadInitialHistory(for: key)
+                _ = await (metaTask, histTask)
             }
         }
         return model
@@ -2327,8 +2330,8 @@ public final class ChatEngine: ObservableObject {
         }
     }
 
-    private func loadChannelEmotesAndRetokenize(channel: String, roomID: String) async {
-        await emoteManager.loadChannelResources(channel: channel, roomID: roomID)
+    private func loadChannelEmotesAndRetokenize(channel: String, roomID: String, allowDelayedRetry: Bool = true) async {
+        let allComplete = await emoteManager.loadChannelResources(channel: channel, roomID: roomID)
         let snap = emoteManager.snapshot(for: channel)
         channels[channel]?.retokenizeEmotes(using: snap)
         NotificationCenter.default.post(
@@ -2336,6 +2339,13 @@ public final class ChatEngine: ObservableObject {
             object: nil,
             userInfo: ["channel": channel]
         )
+        if !allComplete && allowDelayedRetry {
+            Task { [weak self] in
+                try? await Task.sleep(nanoseconds: 8_000_000_000)
+                guard let self, self.channels[channel] != nil else { return }
+                await self.loadChannelEmotesAndRetokenize(channel: channel, roomID: roomID, allowDelayedRetry: false)
+            }
+        }
     }
 
     private func loadMetadataAndEmotes(for channel: String) async {
