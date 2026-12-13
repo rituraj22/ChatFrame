@@ -995,6 +995,13 @@ private final class EmoteHistoryTextView: NSTextView {
         super.init(frame: frameRect, textContainer: container)
         isEditable = false
         isSelectable = true
+        isContinuousSpellCheckingEnabled = false
+        isGrammarCheckingEnabled = false
+        isAutomaticLinkDetectionEnabled = false
+        isAutomaticDataDetectionEnabled = false
+        isAutomaticTextReplacementEnabled = false
+        isAutomaticTextCompletionEnabled = false
+        isAutomaticSpellingCorrectionEnabled = false
         drawsBackground = false
         textContainerInset = .zero
         textContainer?.lineFragmentPadding = 0

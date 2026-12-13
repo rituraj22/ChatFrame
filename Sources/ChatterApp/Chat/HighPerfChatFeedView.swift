@@ -120,6 +120,13 @@ private final class ChatMessageTextView: NSTextView {
     private func configure() {
         isEditable = false
         isSelectable = true
+        isContinuousSpellCheckingEnabled = false
+        isGrammarCheckingEnabled = false
+        isAutomaticLinkDetectionEnabled = false
+        isAutomaticDataDetectionEnabled = false
+        isAutomaticTextReplacementEnabled = false
+        isAutomaticTextCompletionEnabled = false
+        isAutomaticSpellingCorrectionEnabled = false
         focusRingType = .none
         drawsBackground = false
         textContainerInset = .zero

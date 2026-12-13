@@ -691,9 +691,14 @@ private struct ComposerTextView: NSViewRepresentable {
         textView.importsGraphics = false
         textView.allowsImageEditing = false
         textView.allowsUndo = true
+        textView.isContinuousSpellCheckingEnabled = false
+        textView.isGrammarCheckingEnabled = false
+        textView.isAutomaticLinkDetectionEnabled = false
+        textView.isAutomaticDataDetectionEnabled = false
         textView.isAutomaticQuoteSubstitutionEnabled = false
         textView.isAutomaticDashSubstitutionEnabled = false
         textView.isAutomaticTextReplacementEnabled = false
+        textView.isAutomaticTextCompletionEnabled = false
         textView.isAutomaticSpellingCorrectionEnabled = false
         textView.font = Self.composerFont
         textView.textColor = textColor
