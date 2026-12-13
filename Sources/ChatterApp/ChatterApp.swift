@@ -211,7 +211,7 @@ struct ChatterApp: App {
                 .keyboardShortcut("-", modifiers: .command)
 
                 Button("Reset Font Size") {
-                    settingsStore.settings.fontSize = 13.5
+                    settingsStore.settings.fontSize = AppSettings.defaultFontSize
                 }
                 .keyboardShortcut("0", modifiers: .command)
 

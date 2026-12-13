@@ -145,6 +145,24 @@ private final class ChatMessageTextView: NSTextView {
         syncEmoteOverlaysIfNeeded()
     }
 
+    override func draw(_ dirtyRect: NSRect) {
+        if let cg = NSGraphicsContext.current?.cgContext {
+            cg.saveGState()
+            cg.setAllowsAntialiasing(true)
+            cg.setShouldAntialias(true)
+            cg.setAllowsFontSubpixelPositioning(true)
+            cg.setShouldSubpixelPositionFonts(true)
+            cg.setAllowsFontSubpixelQuantization(true)
+            cg.setShouldSubpixelQuantizeFonts(true)
+            cg.setAllowsFontSmoothing(false)
+            cg.setShouldSmoothFonts(false)
+            super.draw(dirtyRect)
+            cg.restoreGState()
+        } else {
+            super.draw(dirtyRect)
+        }
+    }
+
     override func layout() {
         super.layout()
         if needsEmoteLayerSync {
@@ -764,8 +782,8 @@ private final class ChatRowQuickActionsBar: NSView {
 
 private final class ChatMessageCellView: NSTableCellView {
     static let identifier = NSUserInterfaceItemIdentifier("ChatMessageCellView")
-    static let horizontalLeftInset: CGFloat = 12
-    static let horizontalRightInset: CGFloat = 22
+    static let horizontalLeftInset: CGFloat = 10
+    static let horizontalRightInset: CGFloat = 20
 
     private let accentBar = NSView()
     private let textView = ChatMessageTextView()
@@ -1028,7 +1046,10 @@ private final class ChatMessageCellView: NSTableCellView {
         let textHeight = max(14, bounds.height - padV * 2)
 
         accentBar.frame = NSRect(x: 0, y: 1, width: 3, height: max(0, bounds.height - 2))
-        let targetTextFrame = NSRect(x: leftInset, y: padV, width: textWidth, height: textHeight)
+        let rawTextFrame = NSRect(x: leftInset, y: padV, width: textWidth, height: textHeight)
+        let targetTextFrame = window != nil
+            ? backingAlignedRect(rawTextFrame, options: .alignAllEdgesNearest)
+            : rawTextFrame
         let widthChanged = abs(textView.frame.width - textWidth) >= 0.5
         if textView.frame != targetTextFrame {
             textView.frame = targetTextFrame
@@ -2593,7 +2614,7 @@ public final class ChatFeedContainerView: NSView, NSTableViewDataSource, NSTable
             }
         }
 
-        let totalHeight = max(22, ceil(usedRect.height + settings.density.verticalPadding * 2.0 + 3.0))
+        let totalHeight = max(18, ceil(usedRect.height + settings.density.verticalPadding * 2.0 + 1.0))
         if heightCache.count > 2600 {
             pruneEvictedCacheEntries()
         }
@@ -2614,7 +2635,7 @@ public final class ChatFeedContainerView: NSView, NSTableViewDataSource, NSTable
         let lines = max(1.0, ceil(Double(totalChars) / Double(charsPerLine)))
         let extraLines = (msg.reply != nil ? 1.0 : 0.0) + (msg.systemBanner != nil ? 1.2 : 0.0)
         let lineH = fontSize * 1.42 + settings.density.lineSpacing
-        return max(22, ceil((lines + extraLines) * lineH + settings.density.verticalPadding * 2.0 + 3.0))
+        return max(18, ceil((lines + extraLines) * lineH + settings.density.verticalPadding * 2.0 + 1.0))
     }
 
     public func tableView(_ tableView: NSTableView, viewFor tableColumn: NSTableColumn?, row: Int) -> NSView? {

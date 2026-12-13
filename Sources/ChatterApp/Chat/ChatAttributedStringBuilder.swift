@@ -128,9 +128,9 @@ public final class ChatAttributedStringBuilder {
             key: key,
             bodyFont: bodyFont,
             italicBodyFont: italicize(bodyFont),
-            boldFont: makeFont(style: settings.fontStyle, size: fontSize, weight: .semibold),
+            boldFont: makeFont(style: settings.fontStyle, size: fontSize, weight: .bold),
             metaFont: makeFont(style: .system, size: max(10.5, fontSize - 2.0), weight: .medium),
-            timeFont: NSFont.monospacedDigitSystemFont(ofSize: max(10.0, fontSize - 2.2), weight: .regular),
+            timeFont: NSFont.monospacedDigitSystemFont(ofSize: max(10.5, fontSize - 2.5), weight: .medium),
             bannerFont: makeFont(style: .system, size: max(11.0, fontSize - 1.0), weight: .semibold),
             dividerFont: makeFont(style: .system, size: max(10.0, fontSize - 2.5), weight: .semibold),
             systemFont: makeFont(style: settings.fontStyle, size: max(11.5, fontSize - 0.8), weight: .regular),
@@ -139,7 +139,7 @@ public final class ChatAttributedStringBuilder {
             paragraph: paragraph,
             centerParagraph: centerParagraph,
             primaryColor: palette.primaryText.nsColor,
-            primaryDimmedColor: palette.primaryText.nsColor.withAlphaComponent(0.76),
+            primaryDimmedColor: palette.primaryText.nsColor.withAlphaComponent(0.82),
             secondaryColor: palette.secondaryText.nsColor,
             timestampColor: palette.timestampText.nsColor,
             deletedColor: palette.deletedText.nsColor,
@@ -332,18 +332,21 @@ public final class ChatAttributedStringBuilder {
             }
         }
 
-        // 5. Username (WCAG contrast adjusted)
+        // 5. Username (perceptual OKLCH contrast adjusted against worst-case row background)
+        let contrastBg = settings.alternatingRowBackgrounds ? palette.alternatingRow : palette.chatBackground
         let resolvedUserRGB = settings.adjustUsernameContrast
-            ? message.userColor.adjustedForReadability(on: palette.chatBackground)
+            ? message.userColor.adjustedForReadability(on: contrastBg)
             : message.userColor
         let isDeleted = message.flags.contains(.deleted)
         let userNSColor = isDeleted ? st.deletedColor : resolvedUserRGB.nsColor
 
         let isAction = message.flags.contains(.action)
+        let bodyKern: CGFloat = settings.fontStyle == .monospace ? 0.0 : 0.12
         let usernameAttrs: [NSAttributedString.Key: Any] = [
             .font: boldFont,
             .foregroundColor: userNSColor,
             .chatterUsername: message.username,
+            .kern: bodyKern,
             .paragraphStyle: paragraph
         ]
         result.append(NSAttributedString(string: message.displayName, attributes: usernameAttrs))
@@ -354,6 +357,7 @@ public final class ChatAttributedStringBuilder {
             attributes: [
                 .font: bodyFont,
                 .foregroundColor: isDeleted ? st.deletedColor : st.secondaryColor,
+                .kern: bodyKern,
                 .paragraphStyle: paragraph
             ]
         ))
@@ -364,7 +368,7 @@ public final class ChatAttributedStringBuilder {
         if isDeleted {
             baseBodyColor = st.deletedColor
         } else if isAction {
-            baseBodyColor = isHistoricalDimmed ? resolvedUserRGB.nsColor.withAlphaComponent(0.76) : resolvedUserRGB.nsColor
+            baseBodyColor = isHistoricalDimmed ? resolvedUserRGB.nsColor.withAlphaComponent(0.82) : resolvedUserRGB.nsColor
         } else {
             baseBodyColor = isHistoricalDimmed ? st.primaryDimmedColor : st.primaryColor
         }
@@ -372,6 +376,7 @@ public final class ChatAttributedStringBuilder {
         var bodyAttrs: [NSAttributedString.Key: Any] = [
             .font: isAction ? st.italicBodyFont : bodyFont,
             .foregroundColor: baseBodyColor,
+            .kern: bodyKern,
             .paragraphStyle: paragraph
         ]
         if isDeleted && settings.showDeletedMessagesStrikethrough {

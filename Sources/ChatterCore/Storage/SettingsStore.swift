@@ -2,10 +2,12 @@ import Foundation
 import Combine
 
 public struct AppSettings: Codable, Equatable, Sendable {
+    public static let defaultFontSize: Double = 14.5
+
     // Appearance
     public var theme: ThemeID = .dark
     public var fontStyle: ChatFontStyle = .system
-    public var fontSize: Double = 13.5
+    public var fontSize: Double = AppSettings.defaultFontSize
     public var density: ChatDensity = .cozy
     public var showTimestamps: Bool = true
     public var showSecondsInTimestamps: Bool = false
