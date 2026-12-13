@@ -42,7 +42,7 @@ public final class EmoteInspectorPresenter: NSObject, NSPopoverDelegate {
         dismiss()
         UserCardPopoverPresenter.shared.dismiss()
         InstantTooltipHUD.shared.hide()
-        guard anchorView.window != nil else { return }
+        guard let window = anchorView.window, let contentView = window.contentView else { return }
 
         let popover = NSPopover()
         popover.behavior = .transient
@@ -68,13 +68,33 @@ public final class EmoteInspectorPresenter: NSObject, NSPopoverDelegate {
         )
         .preferredColorScheme(palette.isDark ? .dark : .light)
 
-        popover.contentViewController = NSHostingController(rootView: view)
+        let hosting = NSHostingController(rootView: view)
+        hosting.sizingOptions = [.preferredContentSize]
+        popover.contentViewController = hosting
         self.activePopover = popover
 
-        let safeRect = anchorRect.isEmpty
+        let expectedSize = UserCardPopoverPresenter.measuredSize(for: hosting, fallback: NSSize(width: 320, height: 340))
+        popover.contentSize = expectedSize
+
+        let safeAnchor = anchorRect.isEmpty
             ? NSRect(x: anchorView.bounds.midX, y: anchorView.bounds.midY, width: 2, height: 2)
             : anchorRect
-        popover.show(relativeTo: safeRect, of: anchorView, preferredEdge: .maxY)
+        let rawInContent = contentView.convert(safeAnchor, from: anchorView)
+        let clampedInContent = UserCardPopoverPresenter.clampedRect(rawInContent, inside: contentView.bounds)
+        let preferredEdge = UserCardPopoverPresenter.bestEdge(
+            forRectInContent: clampedInContent,
+            in: contentView,
+            window: window,
+            popoverSize: expectedSize,
+            preferHorizontal: false
+        )
+
+        popover.show(relativeTo: clampedInContent, of: contentView, preferredEdge: preferredEdge)
+        UserCardPopoverPresenter.clampPopoverWindow(popover, relativeTo: window)
+        DispatchQueue.main.async { [weak popover, weak window] in
+            guard let popover, let window else { return }
+            UserCardPopoverPresenter.clampPopoverWindow(popover, relativeTo: window)
+        }
     }
 }
 
