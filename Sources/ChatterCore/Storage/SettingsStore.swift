@@ -2,7 +2,7 @@ import Foundation
 import Combine
 
 public struct AppSettings: Codable, Equatable, Sendable {
-    public static let defaultFontSize: Double = 14.5
+    public static let defaultFontSize: Double = 15.0
 
     // Appearance
     public var theme: ThemeID = .dark
