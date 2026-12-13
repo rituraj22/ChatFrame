@@ -440,7 +440,8 @@ public final class ChatAttributedStringBuilder {
     /// animated overlays, mentions, and links) for User Card history rows & compact previews.
     public static func buildMessageBody(
         message: ChatMessage,
-        fontSize: CGFloat = 12.0,
+        fontSize: CGFloat = 14.0,
+        fontStyle: ChatFontStyle = .system,
         palette: ThemePalette,
         emoteManager: EmoteManager,
         animateEmotes: Bool = true,
@@ -449,14 +450,14 @@ public final class ChatAttributedStringBuilder {
         channelTagColor: RGBColor? = nil,
         searchHighlight: String = ""
     ) -> NSAttributedString {
-        let bodyFont = NSFont.systemFont(ofSize: fontSize, weight: .regular)
+        let bodyFont = makeFont(style: fontStyle, size: fontSize, weight: .regular)
         let italicBodyFont = italicize(bodyFont)
-        let boldFont = NSFont.systemFont(ofSize: fontSize, weight: .semibold)
-        let metaFont = NSFont.systemFont(ofSize: max(10.0, fontSize - 2.0), weight: .medium)
-        let timeFont = NSFont.monospacedDigitSystemFont(ofSize: max(10.0, fontSize - 2.0), weight: .regular)
-        let codePillFont = NSFont.systemFont(ofSize: fontSize * 0.9, weight: .medium)
+        let boldFont = makeFont(style: fontStyle, size: fontSize, weight: .semibold)
+        let metaFont = NSFont.systemFont(ofSize: max(11.0, fontSize - 2.0), weight: .medium)
+        let timeFont = NSFont.monospacedDigitSystemFont(ofSize: max(11.0, fontSize - 2.5), weight: .medium)
+        let codePillFont = makeFont(style: fontStyle, size: fontSize * 0.92, weight: .medium)
         let paragraph = NSMutableParagraphStyle()
-        paragraph.lineSpacing = 2.0
+        paragraph.lineSpacing = 2.5
         paragraph.lineBreakMode = .byWordWrapping
 
         let isDeleted = message.flags.contains(.deleted)
@@ -473,9 +474,11 @@ public final class ChatAttributedStringBuilder {
             textColor = palette.primaryText.nsColor
         }
 
+        let bodyKern: CGFloat = fontStyle == .monospace ? 0.0 : 0.1
         var bodyAttrs: [NSAttributedString.Key: Any] = [
             .font: isAction ? italicBodyFont : bodyFont,
             .foregroundColor: textColor,
+            .kern: bodyKern,
             .paragraphStyle: paragraph
         ]
         if isDeleted {

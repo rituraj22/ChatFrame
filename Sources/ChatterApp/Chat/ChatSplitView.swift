@@ -229,6 +229,8 @@ public struct ChatSplitView: View {
                         palette: palette,
                         metadataService: engine.metadataService,
                         emoteManager: engine.emoteManager,
+                        fontSize: max(13.0, min(16.0, CGFloat(settingsStore.settings.fontSize) - 1.0)),
+                        fontStyle: settingsStore.settings.fontStyle,
                         animateEmotes: settingsStore.settings.animateEmotes,
                         alternatingRowBackgrounds: settingsStore.settings.alternatingRowBackgrounds,
                         isHighlighted: engine.isUserHighlighted(user),

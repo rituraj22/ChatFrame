@@ -10,6 +10,9 @@ public struct UserCardPopover: View {
     public let palette: ThemePalette
     public let metadataService: ChannelMetadataService
     public let emoteManager: EmoteManager
+    public let fontSize: CGFloat
+    public let fontStyle: ChatFontStyle
+    public let historyHeight: CGFloat
     public let animateEmotes: Bool
     public let alternatingRowBackgrounds: Bool
     public let isHighlighted: Bool
@@ -42,6 +45,9 @@ public struct UserCardPopover: View {
         palette: ThemePalette,
         metadataService: ChannelMetadataService,
         emoteManager: EmoteManager,
+        fontSize: CGFloat = 14.0,
+        fontStyle: ChatFontStyle = .system,
+        historyHeight: CGFloat = 255,
         animateEmotes: Bool,
         alternatingRowBackgrounds: Bool = true,
         isHighlighted: Bool,
@@ -60,6 +66,9 @@ public struct UserCardPopover: View {
         self.palette = palette
         self.metadataService = metadataService
         self.emoteManager = emoteManager
+        self.fontSize = fontSize
+        self.fontStyle = fontStyle
+        self.historyHeight = historyHeight
         self.animateEmotes = animateEmotes
         self.alternatingRowBackgrounds = alternatingRowBackgrounds
         self.isHighlighted = isHighlighted
@@ -104,20 +113,12 @@ public struct UserCardPopover: View {
     public var body: some View {
         let visibleMessages = displayedMessages
         let safeCommandUser = TwitchChannel.sanitizeUsername(username)
-        VStack(alignment: .leading, spacing: 0) {
-            // 1. Identity Header with subtle user-color ambient wash
-            ZStack(alignment: .topLeading) {
-                LinearGradient(
-                    colors: [
-                        Color(rgb: accentUserRGB).opacity(palette.isDark ? 0.22 : 0.14),
-                        Color(rgb: palette.surfaceBackground).opacity(0.0)
-                    ],
-                    startPoint: .topLeading,
-                    endPoint: .bottomTrailing
-                )
-                .frame(height: 82)
+        let channelCount = channelMessages.isEmpty ? channel.messagesForUser(username).count : channelMessages.count
 
-                HStack(spacing: 11) {
+        VStack(alignment: .leading, spacing: 0) {
+            // 1. Identity Header with smooth full-bleed ambient wash
+            VStack(alignment: .leading, spacing: 8) {
+                HStack(alignment: .center, spacing: 12) {
                     AsyncImage(url: profile?.avatarURL) { phase in
                         switch phase {
                         case .success(let image):
@@ -126,20 +127,20 @@ public struct UserCardPopover: View {
                             ZStack {
                                 Circle().fill(Color(rgb: accentUserRGB))
                                 Text(String(username.prefix(1)).uppercased())
-                                    .font(.system(size: 18, weight: .bold))
+                                    .font(.system(size: 20, weight: .bold))
                                     .foregroundStyle(.white)
                             }
                         }
                     }
-                    .frame(width: 50, height: 50)
+                    .frame(width: 52, height: 52)
                     .clipShape(Circle())
-                    .overlay(Circle().stroke(Color(rgb: accentUserRGB).opacity(0.75), lineWidth: 1.5))
-                    .shadow(color: Color.black.opacity(0.25), radius: 5, y: 2)
+                    .overlay(Circle().stroke(Color(rgb: accentUserRGB).opacity(0.72), lineWidth: 1.5))
+                    .shadow(color: Color.black.opacity(0.22), radius: 5, y: 2)
 
-                    VStack(alignment: .leading, spacing: 2.5) {
-                        HStack(spacing: 5) {
+                    VStack(alignment: .leading, spacing: 4) {
+                        HStack(spacing: 6) {
                             Text(profile?.displayName ?? username)
-                                .font(.system(size: 15, weight: .bold))
+                                .font(.system(size: 17, weight: .bold))
                                 .foregroundStyle(Color(rgb: palette.primaryText))
                                 .lineLimit(1)
 
@@ -158,7 +159,7 @@ public struct UserCardPopover: View {
 
                         HStack(spacing: 6) {
                             Text("@\(username.lowercased())")
-                                .font(.system(size: 11.5))
+                                .font(.system(size: 12.5))
                                 .foregroundStyle(Color(rgb: palette.secondaryText))
 
                             if let uid = profile?.userID, !uid.isEmpty {
@@ -168,58 +169,85 @@ public struct UserCardPopover: View {
                                     flashCopied("Copied ID")
                                 } label: {
                                     Text("ID \(uid)")
-                                        .font(.system(size: 10, design: .monospaced))
+                                        .font(.system(size: 11, design: .monospaced))
                                         .foregroundStyle(Color(rgb: palette.timestampText))
-                                        .padding(.horizontal, 5)
-                                        .padding(.vertical, 1)
-                                        .background(Color(rgb: palette.elevatedSurface), in: Capsule())
+                                        .padding(.horizontal, 6)
+                                        .padding(.vertical, 2)
+                                        .background(Color(rgb: palette.elevatedSurface).opacity(0.9), in: Capsule())
+                                        .overlay(Capsule().stroke(Color(rgb: palette.border).opacity(0.7), lineWidth: 0.5))
                                 }
                                 .buttonStyle(.chatterInteractive)
                                 .help("Click to copy Twitch User ID")
                             }
-                        }
 
-                        if let created = profile?.createdAt {
-                            HStack(spacing: 6) {
-                                Text("Account: \(created.formatted(date: .abbreviated, time: .omitted)) (\(UserChannelRelationship.formatRelativeAge(since: created)))")
-                                if let followers = profile?.followersCount {
-                                    Text("·")
-                                    Text("\(ViewerCountFormatter.format(followers)) followers")
-                                }
+                            if let followers = profile?.followersCount {
+                                Text("·")
+                                    .foregroundStyle(Color(rgb: palette.timestampText))
+                                Text("\(ViewerCountFormatter.format(followers)) followers")
+                                    .font(.system(size: 12))
+                                    .foregroundStyle(Color(rgb: palette.timestampText))
                             }
-                            .font(.system(size: 10.5))
-                            .foregroundStyle(Color(rgb: palette.timestampText))
-                        } else if isLoadingMeta {
-                            Text("Fetching Twitch profile & subage…")
-                                .font(.system(size: 10.5))
+                        }
+                        .lineLimit(1)
+
+                        if isLoadingMeta && profile == nil {
+                            Text("Fetching Twitch profile…")
+                                .font(.system(size: 11.5))
                                 .foregroundStyle(Color(rgb: palette.timestampText))
                         }
                     }
-                    Spacer()
-                }
-                .padding(.horizontal, 14)
-                .padding(.top, 14)
-                .padding(.bottom, 10)
-            }
 
-            VStack(alignment: .leading, spacing: 10) {
+                    Spacer(minLength: 4)
+                }
+
                 if let bio = profile?.bio, !bio.isEmpty {
                     Text(bio)
-                        .font(.system(size: 11.5))
+                        .font(.system(size: 12.5))
                         .foregroundStyle(Color(rgb: palette.secondaryText))
+                        .lineSpacing(2)
                         .lineLimit(2)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
+            }
+            .padding(.horizontal, 16)
+            .padding(.top, 16)
+            .padding(.bottom, 12)
+            .background(
+                LinearGradient(
+                    colors: [
+                        Color(rgb: accentUserRGB).opacity(palette.isDark ? 0.20 : 0.12),
+                        Color(rgb: palette.surfaceBackground).opacity(0.0)
+                    ],
+                    startPoint: .topLeading,
+                    endPoint: .bottomTrailing
+                )
+            )
+            .overlay(alignment: .topTrailing) {
+                if let copiedFeedback {
+                    Text(copiedFeedback)
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(Color(rgb: palette.accent))
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 3.5)
+                        .background(Color(rgb: palette.elevatedSurface), in: Capsule())
+                        .overlay(Capsule().stroke(Color(rgb: palette.accent).opacity(0.45), lineWidth: 0.7))
+                        .padding(.top, 12)
+                        .padding(.trailing, 14)
+                        .transition(.opacity.combined(with: .scale(scale: 0.94)))
+                }
+            }
 
-                // 2. Followage & Subage Relationship Stat Cards (for Twitch channels)
+            VStack(alignment: .leading, spacing: 12) {
+                // 2. Relationship Stat Cards (Account / Followage + Subscription)
                 if channel.kind == .twitch {
-                    HStack(spacing: 8) {
+                    HStack(spacing: 10) {
                         followCard
                         subCard
                     }
                 }
 
-                // 3. Action Strip (Mention, Highlight, Ignore, Mod, Twitch)
-                HStack(spacing: 6) {
+                // 3. Action Strip (Mention, Highlight, Ignore, Profile, Mod)
+                HStack(spacing: 7) {
                     actionButton("Mention", icon: "at", active: false) {
                         onMention(profile?.displayName ?? username)
                         onDismiss()
@@ -232,7 +260,7 @@ public struct UserCardPopover: View {
                         ignored.toggle()
                         onIgnore(username)
                     }
-                    actionButton("Profile", icon: "arrow.up.right.square", active: false) {
+                    actionButton("Twitch", icon: "arrow.up.right.square", active: false) {
                         if let url = SafeURL.twitchProfileURL(for: username) {
                             NSWorkspace.shared.open(url)
                         }
@@ -251,47 +279,51 @@ public struct UserCardPopover: View {
                             Button("Unban @\(safeCommandUser)") { onQuickCommand("/unban \(safeCommandUser)"); onDismiss() }
                         } label: {
                             Image(systemName: "shield.lefthalf.filled")
-                                .font(.system(size: 11))
+                                .font(.system(size: 12))
                                 .foregroundStyle(Color(rgb: palette.secondaryText))
-                                .frame(width: 26, height: 24)
+                                .frame(width: 30, height: 28)
                         }
                         .menuStyle(.borderlessButton)
                         .menuIndicator(.hidden)
-                        .frame(width: 26, height: 24)
-                        .background(Color(rgb: palette.elevatedSurface), in: RoundedRectangle(cornerRadius: 6))
-                        .overlay(RoundedRectangle(cornerRadius: 6).stroke(Color(rgb: palette.border), lineWidth: 0.5))
+                        .frame(width: 30, height: 28)
+                        .background(Color(rgb: palette.elevatedSurface), in: RoundedRectangle(cornerRadius: 7))
+                        .overlay(RoundedRectangle(cornerRadius: 7).stroke(Color(rgb: palette.border), lineWidth: 0.6))
                         .help("Moderation Actions")
                     }
-                }
-
-                if let copiedFeedback {
-                    Text(copiedFeedback)
-                        .font(.system(size: 10.5, weight: .semibold))
-                        .foregroundStyle(Color(rgb: palette.accent))
                 }
 
                 Divider().overlay(Color(rgb: palette.border))
 
                 // 4. Searchable Cross-Session Chat History
                 HStack(spacing: 8) {
-                    Picker("", selection: $historyScope) {
-                        Text("\(channel.id) (\(channelMessages.isEmpty ? channel.messagesForUser(username).count : channelMessages.count))")
-                            .tag(HistoryScope.channel)
-                        Text("All (\(globalMessages.count))")
-                            .tag(HistoryScope.global)
+                    HStack(spacing: 3) {
+                        scopePill(
+                            title: "#\(channel.id)",
+                            count: channelCount,
+                            selected: historyScope == .channel
+                        ) {
+                            historyScope = .channel
+                        }
+                        scopePill(
+                            title: "All",
+                            count: globalMessages.count,
+                            selected: historyScope == .global
+                        ) {
+                            historyScope = .global
+                        }
                     }
-                    .pickerStyle(.segmented)
-                    .controlSize(.small)
-                    .frame(width: 190)
+                    .padding(2.5)
+                    .background(Color(rgb: palette.elevatedSurface), in: RoundedRectangle(cornerRadius: 8))
+                    .overlay(RoundedRectangle(cornerRadius: 8).stroke(Color(rgb: palette.border).opacity(0.75), lineWidth: 0.5))
 
-                    HStack(spacing: 4) {
+                    HStack(spacing: 6) {
                         Image(systemName: "magnifyingglass")
-                            .font(.system(size: 10))
+                            .font(.system(size: 11.5))
                             .foregroundStyle(Color(rgb: palette.timestampText))
                         EscapeAwareTextField(
                             text: $historySearch,
                             placeholder: "Filter messages…",
-                            fontSize: 11,
+                            fontSize: 12.5,
                             textColor: palette.primaryText.nsColor,
                             placeholderColor: palette.timestampText.nsColor,
                             autoFocus: false,
@@ -303,33 +335,35 @@ public struct UserCardPopover: View {
                                 }
                             }
                         )
-                        .frame(height: 16)
+                        .frame(height: 18)
                         if !historySearch.isEmpty {
                             Button { historySearch = "" } label: {
                                 Image(systemName: "xmark.circle.fill")
-                                    .font(.system(size: 9.5))
+                                    .font(.system(size: 11.5))
                                     .foregroundStyle(Color(rgb: palette.timestampText))
                             }
                             .buttonStyle(.plain)
                         }
                     }
-                    .padding(.horizontal, 7)
-                    .padding(.vertical, 4)
-                    .background(Color(rgb: palette.elevatedSurface), in: RoundedRectangle(cornerRadius: 6))
+                    .padding(.horizontal, 9)
+                    .padding(.vertical, 5)
+                    .background(Color(rgb: palette.elevatedSurface), in: RoundedRectangle(cornerRadius: 8))
+                    .overlay(RoundedRectangle(cornerRadius: 8).stroke(Color(rgb: palette.border).opacity(0.75), lineWidth: 0.5))
                 }
 
                 if visibleMessages.isEmpty {
-                    VStack(spacing: 5) {
+                    VStack(spacing: 7) {
                         Image(systemName: historySearch.isEmpty ? "bubble.left" : "magnifyingglass")
-                            .font(.system(size: 16))
+                            .font(.system(size: 20))
                             .foregroundStyle(Color(rgb: palette.timestampText).opacity(0.8))
                         Text(historySearch.isEmpty ? "No messages recorded for @\(username) yet." : "No messages match \"\(historySearch)\".")
-                            .font(.system(size: 11.5))
+                            .font(.system(size: 13))
                             .foregroundStyle(Color(rgb: palette.timestampText))
                     }
-                    .frame(maxWidth: .infinity, minHeight: 110)
-                    .background(Color(rgb: palette.chatBackground), in: RoundedRectangle(cornerRadius: 8))
-                    .overlay(RoundedRectangle(cornerRadius: 8).stroke(Color(rgb: palette.border).opacity(0.75), lineWidth: 0.6))
+                    .frame(maxWidth: .infinity)
+                    .frame(height: historyHeight)
+                    .background(Color(rgb: palette.chatBackground), in: RoundedRectangle(cornerRadius: 9))
+                    .overlay(RoundedRectangle(cornerRadius: 9).stroke(Color(rgb: palette.border).opacity(0.75), lineWidth: 0.6))
                 } else {
                     let daySections = Self.groupMessagesByDay(visibleMessages)
                     ScrollView {
@@ -350,6 +384,8 @@ public struct UserCardPopover: View {
                                         searchHighlight: historySearch,
                                         timestampText: Self.msgTimeFmt.string(from: msg.timestamp),
                                         fullDateText: Self.fullDateFmt.string(from: msg.timestamp),
+                                        fontSize: fontSize,
+                                        fontStyle: fontStyle,
                                         palette: palette,
                                         emoteManager: emoteManager,
                                         animateEmotes: animateEmotes,
@@ -363,18 +399,18 @@ public struct UserCardPopover: View {
                                 }
                             }
                         }
-                        .padding(.vertical, 4)
+                        .padding(.vertical, 5)
                     }
-                    .frame(height: 210)
-                    .background(Color(rgb: palette.chatBackground), in: RoundedRectangle(cornerRadius: 8))
-                    .clipShape(RoundedRectangle(cornerRadius: 8))
-                    .overlay(RoundedRectangle(cornerRadius: 8).stroke(Color(rgb: palette.border).opacity(0.75), lineWidth: 0.6))
+                    .frame(height: historyHeight)
+                    .background(Color(rgb: palette.chatBackground), in: RoundedRectangle(cornerRadius: 9))
+                    .clipShape(RoundedRectangle(cornerRadius: 9))
+                    .overlay(RoundedRectangle(cornerRadius: 9).stroke(Color(rgb: palette.border).opacity(0.75), lineWidth: 0.6))
                 }
             }
-            .padding(.horizontal, 14)
-            .padding(.bottom, 14)
+            .padding(.horizontal, 16)
+            .padding(.bottom, 16)
         }
-        .frame(width: 430)
+        .frame(width: 472)
         .background(Color(rgb: palette.surfaceBackground))
         .onReceive(NotificationCenter.default.publisher(for: .chatterEmoteMediaLoaded)) { note in
             if let ch = note.userInfo?["channel"] as? String,
@@ -443,74 +479,79 @@ public struct UserCardPopover: View {
 
     private var followCard: some View {
         let followed = relationship?.followedAt
-        return VStack(alignment: .leading, spacing: 3) {
+        return VStack(alignment: .leading, spacing: 4) {
             if let date = followed {
-                HStack(spacing: 4) {
+                HStack(spacing: 5) {
                     Image(systemName: "heart.fill")
-                        .font(.system(size: 10))
+                        .font(.system(size: 10.5))
                         .foregroundStyle(Color.pink)
                     Text("FOLLOWING \(channel.id.uppercased())")
-                        .font(.system(size: 9, weight: .bold))
+                        .font(.system(size: 10, weight: .semibold))
+                        .tracking(0.3)
                         .foregroundStyle(Color(rgb: palette.timestampText))
                         .lineLimit(1)
                 }
                 Text(UserChannelRelationship.formatRelativeAge(since: date))
-                    .font(.system(size: 13, weight: .bold))
+                    .font(.system(size: 14.5, weight: .bold))
                     .foregroundStyle(Color(rgb: palette.primaryText))
                 Text("Since \(date.formatted(date: .abbreviated, time: .omitted))")
-                    .font(.system(size: 10))
+                    .font(.system(size: 11.5))
                     .foregroundStyle(Color(rgb: palette.secondaryText))
             } else if isLoadingMeta {
-                HStack(spacing: 4) {
+                HStack(spacing: 5) {
                     Image(systemName: "person.text.rectangle")
-                        .font(.system(size: 10))
+                        .font(.system(size: 10.5))
                         .foregroundStyle(Color(rgb: palette.timestampText))
-                    Text("ACCOUNT")
-                        .font(.system(size: 9, weight: .bold))
+                    Text("ACCOUNT AGE")
+                        .font(.system(size: 10, weight: .semibold))
+                        .tracking(0.3)
                         .foregroundStyle(Color(rgb: palette.timestampText))
                 }
                 Text("Loading…")
-                    .font(.system(size: 11.5))
+                    .font(.system(size: 13))
                     .foregroundStyle(Color(rgb: palette.timestampText))
+                Text(" ")
+                    .font(.system(size: 11.5))
             } else if let created = profile?.createdAt {
-                // Twitch deprecated public unauthenticated followage lookups for other users;
-                // display verified Account Age instead of a misleading "Not following"!
-                HStack(spacing: 4) {
+                HStack(spacing: 5) {
                     Image(systemName: "calendar")
-                        .font(.system(size: 10))
+                        .font(.system(size: 10.5))
                         .foregroundStyle(Color(rgb: palette.accent))
-                    Text("TWITCH ACCOUNT")
-                        .font(.system(size: 9, weight: .bold))
+                    Text("ACCOUNT AGE")
+                        .font(.system(size: 10, weight: .semibold))
+                        .tracking(0.3)
                         .foregroundStyle(Color(rgb: palette.timestampText))
                         .lineLimit(1)
                 }
                 Text(UserChannelRelationship.formatRelativeAge(since: created))
-                    .font(.system(size: 13, weight: .bold))
+                    .font(.system(size: 14.5, weight: .bold))
                     .foregroundStyle(Color(rgb: palette.primaryText))
                 Text("Joined \(created.formatted(date: .abbreviated, time: .omitted))")
-                    .font(.system(size: 10))
+                    .font(.system(size: 11.5))
                     .foregroundStyle(Color(rgb: palette.secondaryText))
             } else {
-                HStack(spacing: 4) {
+                HStack(spacing: 5) {
                     Image(systemName: "heart")
-                        .font(.system(size: 10))
+                        .font(.system(size: 10.5))
                         .foregroundStyle(Color(rgb: palette.timestampText))
                     Text("FOLLOWAGE")
-                        .font(.system(size: 9, weight: .bold))
+                        .font(.system(size: 10, weight: .semibold))
+                        .tracking(0.3)
                         .foregroundStyle(Color(rgb: palette.timestampText))
                 }
-                Text("Private on Twitch")
-                    .font(.system(size: 12, weight: .medium))
+                Text("Unavailable")
+                    .font(.system(size: 13.5, weight: .medium))
                     .foregroundStyle(Color(rgb: palette.secondaryText))
                 Text("Follow dates hidden by Twitch")
-                    .font(.system(size: 9.5))
+                    .font(.system(size: 11))
                     .foregroundStyle(Color(rgb: palette.timestampText))
             }
         }
-        .padding(9)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(Color(rgb: palette.elevatedSurface), in: RoundedRectangle(cornerRadius: 8))
-        .overlay(RoundedRectangle(cornerRadius: 8).stroke(Color(rgb: palette.border), lineWidth: 0.5))
+        .padding(.horizontal, 11)
+        .padding(.vertical, 10)
+        .frame(maxWidth: .infinity, minHeight: 68, alignment: .leading)
+        .background(Color(rgb: palette.elevatedSurface), in: RoundedRectangle(cornerRadius: 9))
+        .overlay(RoundedRectangle(cornerRadius: 9).stroke(Color(rgb: palette.border), lineWidth: 0.6))
     }
 
     private var subCard: some View {
@@ -518,13 +559,14 @@ public struct UserCardPopover: View {
         let cumMonths = relationship?.cumulativeMonths ?? 0
         let streak = relationship?.streakMonths ?? 0
 
-        return VStack(alignment: .leading, spacing: 3) {
-            HStack(spacing: 4) {
+        return VStack(alignment: .leading, spacing: 4) {
+            HStack(spacing: 5) {
                 Image(systemName: isSub ? "star.fill" : "star")
-                    .font(.system(size: 10))
+                    .font(.system(size: 10.5))
                     .foregroundStyle(isSub ? Color(rgb: palette.accent) : Color(rgb: palette.timestampText))
                 Text("SUBSCRIPTION")
-                    .font(.system(size: 9, weight: .bold))
+                    .font(.system(size: 10, weight: .semibold))
+                    .tracking(0.3)
                     .foregroundStyle(Color(rgb: palette.timestampText))
             }
 
@@ -535,55 +577,58 @@ public struct UserCardPopover: View {
                     return "Sub"
                 }()
                 Text(cumMonths > 0 ? "\(tierLabel) · \(cumMonths) mo\(cumMonths == 1 ? "" : "s")" : tierLabel)
-                    .font(.system(size: 13, weight: .bold))
+                    .font(.system(size: 14.5, weight: .bold))
                     .foregroundStyle(Color(rgb: palette.primaryText))
 
                 if let gifter = relationship?.giftGiverDisplayName, !gifter.isEmpty {
                     Text("Gifted by @\(gifter)")
-                        .font(.system(size: 10))
+                        .font(.system(size: 11.5))
                         .foregroundStyle(Color(rgb: palette.accent))
                         .lineLimit(1)
                 } else if streak > 1 {
                     Text("\(streak)m streak" + (relationship?.subEndsAt.map { " · Ends \($0.formatted(.dateTime.month(.abbreviated).day()))" } ?? ""))
-                        .font(.system(size: 10))
+                        .font(.system(size: 11.5))
                         .foregroundStyle(Color(rgb: palette.secondaryText))
                         .lineLimit(1)
                 } else if let ends = relationship?.subEndsAt {
                     Text("Renews/Ends \(ends.formatted(date: .abbreviated, time: .omitted))")
-                        .font(.system(size: 10))
+                        .font(.system(size: 11.5))
                         .foregroundStyle(Color(rgb: palette.secondaryText))
                         .lineLimit(1)
                 } else {
                     Text("Active subscriber")
-                        .font(.system(size: 10))
+                        .font(.system(size: 11.5))
                         .foregroundStyle(Color(rgb: palette.secondaryText))
                 }
             } else if isLoadingMeta {
                 Text("Loading…")
-                    .font(.system(size: 11.5))
+                    .font(.system(size: 13))
                     .foregroundStyle(Color(rgb: palette.timestampText))
+                Text(" ")
+                    .font(.system(size: 11.5))
             } else if cumMonths > 0 {
                 Text("Previously \(cumMonths) mo\(cumMonths == 1 ? "" : "s")")
-                    .font(.system(size: 12, weight: .semibold))
+                    .font(.system(size: 13.5, weight: .semibold))
                     .foregroundStyle(Color(rgb: palette.secondaryText))
                 Text("Not currently subscribed")
-                    .font(.system(size: 10))
+                    .font(.system(size: 11.5))
                     .foregroundStyle(Color(rgb: palette.timestampText))
             } else {
                 Text("Not subscribed")
-                    .font(.system(size: 12, weight: .medium))
+                    .font(.system(size: 13.5, weight: .medium))
                     .foregroundStyle(Color(rgb: palette.secondaryText))
                 Text("No active sub")
-                    .font(.system(size: 10))
+                    .font(.system(size: 11.5))
                     .foregroundStyle(Color(rgb: palette.timestampText))
             }
         }
-        .padding(9)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(Color(rgb: palette.elevatedSurface), in: RoundedRectangle(cornerRadius: 8))
+        .padding(.horizontal, 11)
+        .padding(.vertical, 10)
+        .frame(maxWidth: .infinity, minHeight: 68, alignment: .leading)
+        .background(Color(rgb: palette.elevatedSurface), in: RoundedRectangle(cornerRadius: 9))
         .overlay(
-            RoundedRectangle(cornerRadius: 8)
-                .stroke(isSub ? Color(rgb: palette.accent).opacity(0.45) : Color(rgb: palette.border), lineWidth: isSub ? 0.85 : 0.5)
+            RoundedRectangle(cornerRadius: 9)
+                .stroke(isSub ? Color(rgb: palette.accent).opacity(0.45) : Color(rgb: palette.border), lineWidth: isSub ? 0.9 : 0.6)
         )
     }
 
@@ -591,30 +636,58 @@ public struct UserCardPopover: View {
 
     private func roleBadge(_ text: String, color: Color) -> some View {
         Text(text)
-            .font(.system(size: 9, weight: .bold))
+            .font(.system(size: 10, weight: .semibold))
             .foregroundStyle(.white)
-            .padding(.horizontal, 5)
-            .padding(.vertical, 1.5)
+            .padding(.horizontal, 6)
+            .padding(.vertical, 2)
             .background(color, in: Capsule())
+    }
+
+    private func scopePill(title: String, count: Int, selected: Bool, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            HStack(spacing: 4) {
+                Text(title)
+                    .font(.system(size: 12, weight: selected ? .semibold : .medium))
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+                    .frame(maxWidth: 130, alignment: .leading)
+                Text("\(count)")
+                    .font(.system(size: 10.5, weight: .medium, design: .monospaced))
+                    .foregroundStyle(selected ? Color(rgb: palette.primaryText).opacity(0.8) : Color(rgb: palette.timestampText))
+            }
+            .foregroundStyle(selected ? Color(rgb: palette.primaryText) : Color(rgb: palette.secondaryText))
+            .padding(.horizontal, 9)
+            .padding(.vertical, 4.5)
+            .background(
+                RoundedRectangle(cornerRadius: 6)
+                    .fill(selected ? Color(rgb: palette.surfaceBackground) : Color.clear)
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: 6)
+                    .stroke(selected ? Color(rgb: palette.border) : Color.clear, lineWidth: 0.6)
+            )
+        }
+        .buttonStyle(.chatterInteractive)
+        .fixedSize()
     }
 
     private func actionButton(_ title: String, icon: String, active: Bool, action: @escaping () -> Void) -> some View {
         Button(action: action) {
-            HStack(spacing: 4) {
+            HStack(spacing: 5) {
                 Image(systemName: icon)
-                    .font(.system(size: 10))
+                    .font(.system(size: 11))
                 Text(title)
-                    .font(.system(size: 11, weight: .medium))
+                    .font(.system(size: 12, weight: .medium))
             }
-            .padding(.horizontal, 8)
-            .padding(.vertical, 5)
+            .padding(.horizontal, 10)
+            .padding(.vertical, 6)
             .background(
-                RoundedRectangle(cornerRadius: 6)
-                    .fill(active ? Color(rgb: palette.accent).opacity(0.22) : Color(rgb: palette.elevatedSurface))
+                RoundedRectangle(cornerRadius: 7)
+                    .fill(active ? Color(rgb: palette.accent).opacity(0.20) : Color(rgb: palette.elevatedSurface))
             )
             .overlay(
-                RoundedRectangle(cornerRadius: 6)
-                    .stroke(active ? Color(rgb: palette.accent) : Color(rgb: palette.border), lineWidth: 0.6)
+                RoundedRectangle(cornerRadius: 7)
+                    .stroke(active ? Color(rgb: palette.accent) : Color(rgb: palette.border), lineWidth: 0.65)
             )
             .foregroundStyle(active ? Color(rgb: palette.accent) : Color(rgb: palette.primaryText))
         }
@@ -622,9 +695,15 @@ public struct UserCardPopover: View {
     }
 
     private func flashCopied(_ text: String) {
-        copiedFeedback = text
+        withAnimation(.easeOut(duration: 0.14)) {
+            copiedFeedback = text
+        }
         DispatchQueue.main.asyncAfter(deadline: .now() + 1.6) {
-            if copiedFeedback == text { copiedFeedback = nil }
+            if copiedFeedback == text {
+                withAnimation(.easeOut(duration: 0.14)) {
+                    copiedFeedback = nil
+                }
+            }
         }
     }
 
@@ -634,16 +713,16 @@ public struct UserCardPopover: View {
                 .fill(Color(rgb: palette.border).opacity(0.65))
                 .frame(height: 0.5)
             Text(title)
-                .font(.system(size: 9.5, weight: .semibold))
+                .font(.system(size: 11, weight: .semibold))
                 .foregroundStyle(Color(rgb: palette.timestampText))
                 .fixedSize()
             Rectangle()
                 .fill(Color(rgb: palette.border).opacity(0.65))
                 .frame(height: 0.5)
         }
-        .padding(.horizontal, 10)
-        .padding(.top, 6)
-        .padding(.bottom, 3)
+        .padding(.horizontal, 11)
+        .padding(.top, 8)
+        .padding(.bottom, 4)
     }
 
     private struct DaySection: Identifiable {
@@ -722,6 +801,8 @@ private struct UserCardHistoryRow: View {
     let searchHighlight: String
     let timestampText: String
     let fullDateText: String
+    let fontSize: CGFloat
+    let fontStyle: ChatFontStyle
     let palette: ThemePalette
     let emoteManager: EmoteManager
     let animateEmotes: Bool
@@ -766,6 +847,8 @@ private struct UserCardHistoryRow: View {
             HStack(alignment: .top, spacing: 0) {
                 UserCardMessageBodyView(
                     message: message,
+                    fontSize: fontSize,
+                    fontStyle: fontStyle,
                     palette: palette,
                     emoteManager: emoteManager,
                     animateEmotes: animateEmotes,
@@ -777,8 +860,8 @@ private struct UserCardHistoryRow: View {
                 )
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
-            .padding(.horizontal, 10)
-            .padding(.vertical, 4.5)
+            .padding(.horizontal, 11)
+            .padding(.vertical, 5.5)
             .background(rowBackground)
             .overlay(alignment: .leading) {
                 if let accentColor {
@@ -791,21 +874,21 @@ private struct UserCardHistoryRow: View {
             if isHovered {
                 ChatterGhostIconButton(
                     symbol: "doc.on.doc",
-                    iconSize: 10,
+                    iconSize: 11,
                     iconWeight: .medium,
-                    width: 22,
-                    height: 20,
-                    cornerRadius: 5,
+                    width: 24,
+                    height: 22,
+                    cornerRadius: 5.5,
                     palette: palette
                 ) {
                     onCopy(message.rawText, "Copied message")
                 }
                 .padding(2)
-                .background(Color(rgb: palette.surfaceBackground).opacity(0.96), in: RoundedRectangle(cornerRadius: 6))
-                .overlay(RoundedRectangle(cornerRadius: 6).stroke(Color(rgb: palette.border).opacity(0.9), lineWidth: 0.6))
+                .background(Color(rgb: palette.surfaceBackground).opacity(0.96), in: RoundedRectangle(cornerRadius: 6.5))
+                .overlay(RoundedRectangle(cornerRadius: 6.5).stroke(Color(rgb: palette.border).opacity(0.9), lineWidth: 0.6))
                 .shadow(color: Color.black.opacity(0.22), radius: 4, y: 1)
-                .padding(.top, 2)
-                .padding(.trailing, 6)
+                .padding(.top, 3)
+                .padding(.trailing, 7)
                 .help("Copy message · \(fullDateText)")
             }
         }
@@ -827,6 +910,8 @@ private struct UserCardHistoryRow: View {
 
 private struct UserCardMessageBodyView: NSViewRepresentable {
     let message: ChatMessage
+    let fontSize: CGFloat
+    let fontStyle: ChatFontStyle
     let palette: ThemePalette
     let emoteManager: EmoteManager
     let animateEmotes: Bool
@@ -851,25 +936,26 @@ private struct UserCardMessageBodyView: NSViewRepresentable {
     }
 
     func sizeThatFits(_ proposal: ProposedViewSize, nsView: EmoteHistoryTextView, context: Context) -> CGSize? {
-        let width = max(80, proposal.width ?? 360)
+        let width = max(80, proposal.width ?? 410)
         guard let lm = nsView.layoutManager, let tc = nsView.textContainer else {
-            return CGSize(width: width, height: 18)
+            return CGSize(width: width, height: 20)
         }
         tc.containerSize = NSSize(width: width, height: .greatestFiniteMagnitude)
         lm.ensureLayout(for: tc)
         let used = lm.usedRect(for: tc)
-        return CGSize(width: width, height: max(17, ceil(used.height + 2.0)))
+        return CGSize(width: width, height: max(19, ceil(used.height + 2.0)))
     }
 
     private func update(_ tv: EmoteHistoryTextView) {
         let colorKey = channelTagColor.map { "\($0.r),\($0.g),\($0.b)" } ?? ""
-        let key = "\(message.id)|\(palette.id.rawValue)|\(animateEmotes)|\(timestampText)|\(channelTag ?? "")|\(colorKey)|\(searchHighlight)|\(mediaRevision)"
+        let key = "\(message.id)|\(fontSize)|\(fontStyle.rawValue)|\(palette.id.rawValue)|\(animateEmotes)|\(timestampText)|\(channelTag ?? "")|\(colorKey)|\(searchHighlight)|\(mediaRevision)"
         guard tv.lastRenderKey != key else { return }
         tv.lastRenderKey = key
 
         let attr = ChatAttributedStringBuilder.buildMessageBody(
             message: message,
-            fontSize: 12.0,
+            fontSize: fontSize,
+            fontStyle: fontStyle,
             palette: palette,
             emoteManager: emoteManager,
             animateEmotes: animateEmotes,
@@ -1054,6 +1140,14 @@ private final class EmoteHistoryTextView: NSTextView {
             InstantTooltipHUD.shared.hide()
             NSCursor.iBeam.set()
         }
+    }
+
+    override func cursorUpdate(with event: NSEvent) {
+        if PointerCursorCoordinator.shared.hasActiveOverride {
+            PointerCursorCoordinator.shared.applyCurrentCursor()
+            return
+        }
+        super.cursorUpdate(with: event)
     }
 
     override func mouseExited(with event: NSEvent) {
