@@ -267,7 +267,7 @@ public struct TabBarView: View {
                 // Command Palette (⌘K)
                 TitlebarHoverPill(palette: palette, action: onOpenCommandPalette) { isHovered in
                     HStack(spacing: 4) {
-                        Image(systemName: "magnifyingglass")
+                        Image(systemName: "bolt")
                             .font(.system(size: 10.5, weight: .medium))
                         Text("⌘K")
                             .font(.system(size: 10.5, weight: .semibold, design: .monospaced))

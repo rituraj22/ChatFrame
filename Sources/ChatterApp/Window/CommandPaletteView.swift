@@ -884,9 +884,9 @@ public struct CommandPaletteView: View {
                     .frame(maxHeight: 68)
 
                 VStack(spacing: 0) {
-                    // Search bar header
+                    // Command bar header
                     HStack(spacing: 10) {
-                        Image(systemName: "magnifyingglass")
+                        Image(systemName: "bolt")
                             .font(.system(size: 15, weight: .medium))
                             .foregroundStyle(Color(rgb: palette.accent))
 
@@ -943,7 +943,7 @@ public struct CommandPaletteView: View {
                     ScrollViewReader { proxy in
                         if currentActions.isEmpty {
                             VStack(spacing: 6) {
-                                Image(systemName: "magnifyingglass")
+                                Image(systemName: "bolt")
                                     .font(.system(size: 20))
                                     .foregroundStyle(Color(rgb: palette.timestampText))
                                 Text("No matching commands or channels")
