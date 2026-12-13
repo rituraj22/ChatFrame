@@ -47,8 +47,16 @@ public struct ChatSplitView: View {
     @State private var pausedMissedCount = 0
     @State private var showCatchUpPopover = false
     @State private var cachedCatchUpDigest: CatchUpDigest? = nil
+    @State private var composerFocusToken: Int = 0
 
     private var palette: ThemePalette { settingsStore.activePalette }
+
+    private func focusPane(focusComposer: Bool) {
+        engine.focusLeaf(leaf.id, channel: leaf.channel)
+        if focusComposer && !showFilterBar && leaf.kind != .mentions {
+            composerFocusToken &+= 1
+        }
+    }
 
     private func appendToDraft(_ snippet: String, trailingSpace: Bool = true) {
         let suffix = trailingSpace ? " " : ""
@@ -103,6 +111,7 @@ public struct ChatSplitView: View {
                     isTabVisible: isTabVisible,
                     callbacks: ChatMessageInteractionCallbacks(
                         onClickUsername: { username, _, anchorView, anchorRect in
+                            focusPane(focusComposer: false)
                             UserCardPopoverPresenter.shared.present(
                                 username: username,
                                 channel: channel,
@@ -117,6 +126,7 @@ public struct ChatSplitView: View {
                             )
                         },
                         onClickEmote: { emoteStack, anchorView, anchorRect in
+                            focusPane(focusComposer: false)
                             EmoteInspectorPresenter.shared.present(
                                 emoteStack: emoteStack,
                                 palette: palette,
@@ -167,7 +177,7 @@ public struct ChatSplitView: View {
                             engine.addUserHighlight(username)
                         },
                         onFocusSplit: {
-                            engine.focusLeaf(leaf.id, channel: leaf.channel)
+                            focusPane(focusComposer: true)
                         },
                         onPausedStateChanged: { paused, missed in
                             if isFeedPaused != paused { isFeedPaused = paused }
@@ -179,6 +189,7 @@ public struct ChatSplitView: View {
                         }
                     )
                 )
+                .focusEffectDisabled()
 
                 // Instant local Catch-Up Digest trigger — appears ONLY when paused with 5+ missed messages!
                 if isFeedPaused && pausedMissedCount >= 5 {
@@ -255,6 +266,7 @@ public struct ChatSplitView: View {
                 ChatComposerView(
                     channel: channel,
                     isFocused: isFocused,
+                    externalFocusToken: composerFocusToken,
                     palette: palette,
                     emoteManager: engine.emoteManager,
                     account: settingsStore.activeAccount,
@@ -279,8 +291,22 @@ public struct ChatSplitView: View {
                 )
             }
         }
+        .onAppear {
+            if isTabVisible && isFocused && !showFilterBar && leaf.kind != .mentions {
+                composerFocusToken &+= 1
+            }
+        }
+        .onChange(of: engine.composerFocusNonce) { _, _ in
+            if isTabVisible && isFocused && !showFilterBar && leaf.kind != .mentions {
+                composerFocusToken &+= 1
+            }
+        }
         .onChange(of: isTabVisible) { _, visible in
-            if !visible {
+            if visible {
+                if isFocused && !showFilterBar && leaf.kind != .mentions {
+                    composerFocusToken &+= 1
+                }
+            } else {
                 UserCardPopoverPresenter.shared.dismiss()
                 EmoteInspectorPresenter.shared.dismiss()
                 InstantTooltipHUD.shared.hide()
@@ -296,6 +322,7 @@ public struct ChatSplitView: View {
                 engine.focusLeaf(leaf.id, channel: leaf.channel)
             }
         )
+        .focusEffectDisabled()
         .overlay(alignment: .top) {
             if isFocused && !engine.isZenMode {
                 LinearGradient(
@@ -415,7 +442,7 @@ public struct ChatSplitView: View {
             .contentShape(Rectangle())
             .onTapGesture {
                 guard !shouldSuppressHeaderTap() else { return }
-                engine.focusLeaf(leaf.id, channel: leaf.channel)
+                focusPane(focusComposer: true)
             }
             .simultaneousGesture(headerDragGesture(displayChannelName: displayChannelName))
 
