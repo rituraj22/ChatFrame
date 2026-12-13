@@ -50,7 +50,7 @@ public struct RGBColor: Codable, Hashable, Sendable {
     /// or washing saturated colors into chalky pastels.
     public func adjustedForReadability(on background: RGBColor, minContrast: Double? = nil) -> RGBColor {
         let bgIsDark = background.relativeLuminance < 0.35
-        let target = minContrast ?? (bgIsDark ? 6.0 : 5.5)
+        let target = minContrast ?? (bgIsDark ? 6.4 : 5.8)
 
         if self.contrastRatio(against: background) >= target {
             return self
@@ -231,16 +231,16 @@ public enum ThemeID: String, Codable, CaseIterable, Identifiable, Sendable {
         alternatingRow: RGBColor(hex: "#14161D"),
         hoverRow: RGBColor(hex: "#1C1F28"),
         border: RGBColor(hex: "#262A34"),
-        primaryText: RGBColor(hex: "#F4F6FA"),
-        secondaryText: RGBColor(hex: "#A6AEBC"),
-        timestampText: RGBColor(hex: "#7F8799"),
+        primaryText: RGBColor(hex: "#FFFFFF"),
+        secondaryText: RGBColor(hex: "#B4BCCB"),
+        timestampText: RGBColor(hex: "#8D96A8"),
         accent: RGBColor(hex: "#9B5CFF"),
         link: RGBColor(hex: "#6DB2FF"),
         mentionBackground: RGBColor(hex: "#9147FF", alpha: 0.22),
         firstMessageBackground: RGBColor(hex: "#10B981", alpha: 0.16),
         subBackground: RGBColor(hex: "#8B5CF6", alpha: 0.20),
         announcementBackground: RGBColor(hex: "#3B82F6", alpha: 0.18),
-        deletedText: RGBColor(hex: "#72798A")
+        deletedText: RGBColor(hex: "#80889A")
     )
 
     /// Native macOS soft charcoal with crisp Apple electric-blue accent.
@@ -254,16 +254,16 @@ public enum ThemeID: String, Codable, CaseIterable, Identifiable, Sendable {
         alternatingRow: RGBColor(hex: "#232327"),
         hoverRow: RGBColor(hex: "#2E2E33"),
         border: RGBColor(hex: "#38383D"),
-        primaryText: RGBColor(hex: "#F7F7FC"),
-        secondaryText: RGBColor(hex: "#B8B8C0"),
-        timestampText: RGBColor(hex: "#91919B"),
+        primaryText: RGBColor(hex: "#FFFFFF"),
+        secondaryText: RGBColor(hex: "#C4C4CC"),
+        timestampText: RGBColor(hex: "#9E9EA8"),
         accent: RGBColor(hex: "#2B95FF"),
         link: RGBColor(hex: "#70D6FF"),
         mentionBackground: RGBColor(hex: "#0A84FF", alpha: 0.22),
         firstMessageBackground: RGBColor(hex: "#30D158", alpha: 0.16),
         subBackground: RGBColor(hex: "#BF5AF2", alpha: 0.18),
         announcementBackground: RGBColor(hex: "#64D2FF", alpha: 0.16),
-        deletedText: RGBColor(hex: "#80808A")
+        deletedText: RGBColor(hex: "#8E8E98")
     )
 
     /// Deep twilight abyssal navy with luminous electric-cyan accent.
@@ -277,16 +277,16 @@ public enum ThemeID: String, Codable, CaseIterable, Identifiable, Sendable {
         alternatingRow: RGBColor(hex: "#111E33"),
         hoverRow: RGBColor(hex: "#192B47"),
         border: RGBColor(hex: "#233A5C"),
-        primaryText: RGBColor(hex: "#EEF5FF"),
-        secondaryText: RGBColor(hex: "#A2BBD9"),
-        timestampText: RGBColor(hex: "#7796BC"),
+        primaryText: RGBColor(hex: "#FFFFFF"),
+        secondaryText: RGBColor(hex: "#B2C9E5"),
+        timestampText: RGBColor(hex: "#87A6CB"),
         accent: RGBColor(hex: "#38DCF5"),
         link: RGBColor(hex: "#52C7FF"),
         mentionBackground: RGBColor(hex: "#22D3EE", alpha: 0.20),
         firstMessageBackground: RGBColor(hex: "#2DD4BF", alpha: 0.17),
         subBackground: RGBColor(hex: "#6366F1", alpha: 0.22),
         announcementBackground: RGBColor(hex: "#38BDF8", alpha: 0.20),
-        deletedText: RGBColor(hex: "#6985A8")
+        deletedText: RGBColor(hex: "#7996B8")
     )
 
     /// Deep botanical pine-evergreen dark with vibrant emerald accent.
@@ -300,16 +300,16 @@ public enum ThemeID: String, Codable, CaseIterable, Identifiable, Sendable {
         alternatingRow: RGBColor(hex: "#12211A"),
         hoverRow: RGBColor(hex: "#1A3026"),
         border: RGBColor(hex: "#244034"),
-        primaryText: RGBColor(hex: "#EFF8F2"),
-        secondaryText: RGBColor(hex: "#A4C4B2"),
-        timestampText: RGBColor(hex: "#789D88"),
+        primaryText: RGBColor(hex: "#FFFFFF"),
+        secondaryText: RGBColor(hex: "#B4D2C1"),
+        timestampText: RGBColor(hex: "#88AD98"),
         accent: RGBColor(hex: "#3EE0A5"),
         link: RGBColor(hex: "#6BEEDB"),
         mentionBackground: RGBColor(hex: "#34D399", alpha: 0.20),
         firstMessageBackground: RGBColor(hex: "#A3E635", alpha: 0.16),
         subBackground: RGBColor(hex: "#14B8A6", alpha: 0.20),
         announcementBackground: RGBColor(hex: "#38BDF8", alpha: 0.17),
-        deletedText: RGBColor(hex: "#6B8C79")
+        deletedText: RGBColor(hex: "#7B9D8A")
     )
 
     /// Crisp Apple daylight white with royal violet accent.
@@ -323,16 +323,16 @@ public enum ThemeID: String, Codable, CaseIterable, Identifiable, Sendable {
         alternatingRow: RGBColor(hex: "#F5F5F8"),
         hoverRow: RGBColor(hex: "#EEEEF4"),
         border: RGBColor(hex: "#E2E2E8"),
-        primaryText: RGBColor(hex: "#121215"),
-        secondaryText: RGBColor(hex: "#4A4A50"),
-        timestampText: RGBColor(hex: "#686870"),
+        primaryText: RGBColor(hex: "#0A0A0D"),
+        secondaryText: RGBColor(hex: "#404047"),
+        timestampText: RGBColor(hex: "#5C5C64"),
         accent: RGBColor(hex: "#6D28D9"),
         link: RGBColor(hex: "#005BC4"),
         mentionBackground: RGBColor(hex: "#7C3AED", alpha: 0.12),
         firstMessageBackground: RGBColor(hex: "#10B981", alpha: 0.13),
         subBackground: RGBColor(hex: "#7C3AED", alpha: 0.12),
         announcementBackground: RGBColor(hex: "#007AFF", alpha: 0.12),
-        deletedText: RGBColor(hex: "#7B7B84")
+        deletedText: RGBColor(hex: "#6F6F78")
     )
 
     /// Warm sunlit parchment cream with terracotta amber accent (zero harsh white glare).
@@ -346,16 +346,16 @@ public enum ThemeID: String, Codable, CaseIterable, Identifiable, Sendable {
         alternatingRow: RGBColor(hex: "#F3EDE2"),
         hoverRow: RGBColor(hex: "#EAE1D2"),
         border: RGBColor(hex: "#DCD2C0"),
-        primaryText: RGBColor(hex: "#1F1913"),
-        secondaryText: RGBColor(hex: "#554A3E"),
-        timestampText: RGBColor(hex: "#6F6253"),
+        primaryText: RGBColor(hex: "#18130E"),
+        secondaryText: RGBColor(hex: "#4B4035"),
+        timestampText: RGBColor(hex: "#635748"),
         accent: RGBColor(hex: "#C85D1B"),
         link: RGBColor(hex: "#165E8E"),
         mentionBackground: RGBColor(hex: "#D96B27", alpha: 0.14),
         firstMessageBackground: RGBColor(hex: "#2D936C", alpha: 0.14),
         subBackground: RGBColor(hex: "#B85D19", alpha: 0.13),
         announcementBackground: RGBColor(hex: "#2B7A9E", alpha: 0.13),
-        deletedText: RGBColor(hex: "#847767")
+        deletedText: RGBColor(hex: "#766A5B")
     )
 
     public var palette: ThemePalette {
