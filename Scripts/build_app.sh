@@ -5,7 +5,7 @@ ROOT_DIR="$(cd "$(dirname "$0")/.." && pwd)"
 CONFIG="${1:-release}"
 BUILD_DIR="$ROOT_DIR/dist"
 APP_BUNDLE="$BUILD_DIR/ChatFrame.app"
-APP_VERSION="${CHATFRAME_VERSION:-1.3.3}"
+APP_VERSION="${CHATFRAME_VERSION:-1.3.4}"
 APP_BUILD="${CHATFRAME_BUILD:-8}"
 
 echo "🔨 Building ChatFrame ($CONFIG)..."
