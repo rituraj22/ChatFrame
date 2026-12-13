@@ -61,16 +61,17 @@ jobs:
           {
             echo "## ChatFrame ${TAG} (macOS 14+ · Apple Silicon)"
             echo ""
-            echo "### Install via Homebrew (Recommended — no Gatekeeper warning)"
+            echo "### Install via Homebrew (Recommended)"
             echo '```bash'
-            echo "brew install --cask --no-quarantine rituraj22/tap/chatframe"
+            echo "brew install --cask rituraj22/tap/chatframe"
+            echo "xattr -dr com.apple.quarantine /Applications/ChatFrame.app"
             echo '```'
             echo ""
             echo "### Direct Download"
             echo '1. Download `ChatFrame-macOS-arm64.zip` below, unzip, and drag `ChatFrame.app` to `/Applications`.'
-            echo "2. Because ChatFrame is free & open-source without Apple notarization, clear the browser quarantine attribute once:"
+            echo "2. Because ChatFrame is free & open-source without Apple notarization, clear the quarantine attribute once:"
             echo '   ```bash'
-            echo "   xattr -cr /Applications/ChatFrame.app"
+            echo "   xattr -dr com.apple.quarantine /Applications/ChatFrame.app"
             echo '   ```'
             echo ""
             echo '### Checksum (`SHA256SUMS.txt`)'

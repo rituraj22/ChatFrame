@@ -41,16 +41,18 @@
 
 Requires **macOS 14 Sonoma or later** (Apple Silicon native).
 
-### Option 1: Homebrew (Recommended — zero Gatekeeper popup)
+### Option 1: Homebrew (Recommended)
 
 ```bash
-brew install --cask --no-quarantine rituraj22/tap/chatframe
+brew install --cask rituraj22/tap/chatframe
+xattr -dr com.apple.quarantine /Applications/ChatFrame.app
 ```
 
 > If Homebrew asks you to trust the custom tap first, run:
 > ```bash
 > brew tap rituraj22/tap && brew trust rituraj22/tap
-> brew install --cask --no-quarantine rituraj22/tap/chatframe
+> brew install --cask rituraj22/tap/chatframe
+> xattr -dr com.apple.quarantine /Applications/ChatFrame.app
 > ```
 > To update later: `brew upgrade --cask chatframe`.
 
@@ -58,9 +60,9 @@ brew install --cask --no-quarantine rituraj22/tap/chatframe
 
 1. Download [**ChatFrame-macOS-arm64.zip**](https://github.com/rituraj22/ChatFrame/releases/latest/download/ChatFrame-macOS-arm64.zip) from [GitHub Releases](https://github.com/rituraj22/ChatFrame/releases/latest).
 2. Double-click the `.zip` and drag **`ChatFrame.app`** into **`/Applications`**.
-3. Because ChatFrame is free and open-source without Apple's paid notarization, macOS flags browser-downloaded apps until you clear the quarantine attribute once in Terminal:
+3. Because ChatFrame is free and open-source without Apple's paid notarization, macOS flags downloaded apps until you clear the quarantine attribute once in Terminal:
    ```bash
-   xattr -cr /Applications/ChatFrame.app
+   xattr -dr com.apple.quarantine /Applications/ChatFrame.app
    ```
 4. Launch **ChatFrame** from `/Applications` or Spotlight.
 
