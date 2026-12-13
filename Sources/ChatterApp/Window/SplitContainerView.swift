@@ -1065,12 +1065,11 @@ private struct SplitDragHandle: NSViewRepresentable {
 
         override func mouseEntered(with event: NSEvent) {
             guard isTrackingEnabled && !isHiddenOrHasHiddenAncestor else { return }
+            guard !PointerCursorCoordinator.shared.isPaneDragging else { return }
             isHovered = true
             needsDisplay = true
-            if !PointerCursorCoordinator.shared.isPaneDragging {
-                PointerCursorCoordinator.shared.enterResize(self, cursor: resizeCursor)
-                resizeCursor.set()
-            }
+            PointerCursorCoordinator.shared.enterResize(self, cursor: resizeCursor)
+            resizeCursor.set()
         }
 
         override func mouseMoved(with event: NSEvent) {
@@ -1142,7 +1141,7 @@ private struct SplitDragHandle: NSViewRepresentable {
             backgroundColor.setFill()
             bounds.fill()
 
-            let isActive = isHovered || isDragging
+            let isActive = (isHovered || isDragging) && !PointerCursorCoordinator.shared.isPaneDragging
             let thickness: CGFloat = isActive ? 2.0 : 1.0
             let lineColor = isActive ? activeLineColor : idleLineColor
             lineColor.setFill()

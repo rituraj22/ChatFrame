@@ -122,12 +122,14 @@ public final class PointerCursorCoordinator {
 private struct CursorOverlay: NSViewRepresentable {
     enum Mode: Equatable {
         case arrow
+        case pointingHand
         case resizeHorizontal
         case resizeVertical
 
         var nsCursor: NSCursor {
             switch self {
             case .arrow: return .arrow
+            case .pointingHand: return .pointingHand
             case .resizeHorizontal: return .resizeLeftRight
             case .resizeVertical: return .resizeUpDown
             }
@@ -231,12 +233,38 @@ private struct CursorOverlay: NSViewRepresentable {
             guard isTrackingEnabled && !isHiddenOrHasHiddenAncestor else { return }
             let area = NSTrackingArea(
                 rect: bounds,
-                options: [.mouseEnteredAndExited, .activeInActiveApp, .inVisibleRect],
+                options: [.mouseEnteredAndExited, .mouseMoved, .cursorUpdate, .activeInActiveApp, .inVisibleRect],
                 owner: self,
                 userInfo: nil
             )
             addTrackingArea(area)
             trackingArea = area
+            syncPointerContainmentIfNeeded()
+        }
+
+        private func syncPointerContainmentIfNeeded() {
+            guard let window, isTrackingEnabled, !isHiddenOrHasHiddenAncestor, !bounds.isEmpty else { return }
+            let localPt = convert(window.mouseLocationOutsideOfEventStream, from: nil)
+            let insideNow = bounds.contains(localPt)
+            if insideNow && !isPointerInside {
+                isPointerInside = true
+                registerWithCoordinator(mode: mode)
+            } else if !insideNow && isPointerInside {
+                isPointerInside = false
+                unregisterFromCoordinator(mode: mode)
+            }
+        }
+
+        override func cursorUpdate(with event: NSEvent) {
+            guard isTrackingEnabled && !isHiddenOrHasHiddenAncestor else { return }
+            syncPointerContainmentIfNeeded()
+            PointerCursorCoordinator.shared.applyCurrentCursor()
+        }
+
+        override func mouseMoved(with event: NSEvent) {
+            guard isTrackingEnabled && !isHiddenOrHasHiddenAncestor else { return }
+            syncPointerContainmentIfNeeded()
+            PointerCursorCoordinator.shared.applyCurrentCursor()
         }
 
         override func mouseEntered(with event: NSEvent) {
@@ -254,7 +282,7 @@ private struct CursorOverlay: NSViewRepresentable {
             switch targetMode {
             case .arrow:
                 PointerCursorCoordinator.shared.enterArrow(self)
-            case .resizeHorizontal, .resizeVertical:
+            case .pointingHand, .resizeHorizontal, .resizeVertical:
                 PointerCursorCoordinator.shared.enterResize(self, cursor: targetMode.nsCursor)
             }
         }
@@ -263,7 +291,7 @@ private struct CursorOverlay: NSViewRepresentable {
             switch targetMode {
             case .arrow:
                 PointerCursorCoordinator.shared.exitArrow(self)
-            case .resizeHorizontal, .resizeVertical:
+            case .pointingHand, .resizeHorizontal, .resizeVertical:
                 PointerCursorCoordinator.shared.exitResize(self)
             }
         }
@@ -437,6 +465,11 @@ public extension View {
     /// Locks the cursor to standard macOS `.arrow` over UI chrome, preventing stray `.iBeam` text cursors.
     func arrowCursor() -> some View {
         overlay(CursorOverlay(mode: .arrow).allowsHitTesting(false))
+    }
+
+    /// Displays the pointing-hand cursor over interactive inline/toast action buttons, blocking underlying `.iBeam`.
+    func pointingHandCursor() -> some View {
+        overlay(CursorOverlay(mode: .pointingHand).allowsHitTesting(false))
     }
 
     /// Reliably displays the horizontal/vertical split-resize cursor without leaking NSCursor stacks.

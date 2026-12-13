@@ -119,6 +119,7 @@ private final class ChatMessageTextView: NSTextView {
     private func configure() {
         isEditable = false
         isSelectable = true
+        focusRingType = .none
         drawsBackground = false
         textContainerInset = .zero
         textContainer?.lineFragmentPadding = 0
@@ -267,16 +268,31 @@ private final class ChatMessageTextView: NSTextView {
         return rect
     }
 
+    override func cursorUpdate(with event: NSEvent) {
+        if PointerCursorCoordinator.shared.hasActiveOverride {
+            PointerCursorCoordinator.shared.applyCurrentCursor()
+            return
+        }
+        if let hitView = window?.contentView?.hitTest(event.locationInWindow),
+           hitView !== self && !hitView.isDescendant(of: self) {
+            PointerCursorCoordinator.shared.applyCurrentCursor()
+            return
+        }
+        mouseMoved(with: event)
+    }
+
     override func mouseMoved(with event: NSEvent) {
         // Never overwrite cursor or show tooltips when a floating overlay (hover action buttons,
-        // pause pill, or popover) is directly under the pointer above this text view!
+        // toast, pause pill, or popover) is directly under the pointer above this text view!
         if PointerCursorCoordinator.shared.hasActiveOverride {
             InstantTooltipHUD.shared.hide()
+            PointerCursorCoordinator.shared.applyCurrentCursor()
             return
         }
         if let hitView = window?.contentView?.hitTest(event.locationInWindow),
            hitView !== self && !hitView.isDescendant(of: self) {
             InstantTooltipHUD.shared.hide()
+            PointerCursorCoordinator.shared.applyCurrentCursor()
             return
         }
         super.mouseMoved(with: event)
@@ -329,18 +345,20 @@ private final class ChatMessageTextView: NSTextView {
             if let username = attrs[.chatterUsername] as? String {
                 let rect = boundingRect(forCharRange: effectiveRange)
                 onUsernameClicked?(username, self, rect)
-                onFocusRequested?()
                 return
             }
             if let stack = attrs[.chatterEmoteInfo] as? EmoteStackBox {
                 let rect = boundingRect(forCharRange: effectiveRange)
                 onEmoteClicked?(stack, self, rect)
-                onFocusRequested?()
                 return
             }
         }
-        onFocusRequested?()
         super.mouseDown(with: event)
+        // If the user clicked without selecting text, move focus into the pane's chat composer.
+        // If they dragged/double-clicked to select text, preserve selection for ⌘C copy.
+        if selectedRange().length == 0 {
+            onFocusRequested?()
+        }
     }
 
     override func updateTrackingAreas() {
@@ -1436,6 +1454,7 @@ public final class ChatFeedContainerView: NSView, NSTableViewDataSource, NSTable
         scrollView.scrollerStyle = .overlay
         scrollView.autohidesScrollers = true
         scrollView.borderType = .noBorder
+        scrollView.focusRingType = .none
         scrollView.drawsBackground = true
         scrollView.contentView.postsBoundsChangedNotifications = true
 
@@ -1444,6 +1463,7 @@ public final class ChatFeedContainerView: NSView, NSTableViewDataSource, NSTable
         tableView.addTableColumn(column)
         tableView.headerView = nil
         tableView.style = .plain
+        tableView.focusRingType = .none
         tableView.intercellSpacing = .zero
         tableView.backgroundColor = .clear
         tableView.selectionHighlightStyle = .none
