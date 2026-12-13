@@ -62,7 +62,12 @@ public struct ChatComposerView: View {
         let charWidth: CGFloat = charCount > 0 ? 46 : 0
         let reservedInline = 8 + sendWidth + 20 + 12 + 24 + charWidth
         let availableSingleLine = max(48, composerWidth - reservedInline)
-        let renderedWidth = (draftText as NSString).size(withAttributes: [.font: ComposerTextView.composerFont]).width
+        let snapshot = emoteManager.snapshot(for: channel.id)
+        let renderedWidth = ComposerEmoteCodec.estimatedSingleLineWidth(
+            for: draftText,
+            snapshot: snapshot,
+            emoteManager: emoteManager
+        )
         return renderedWidth > availableSingleLine - 6
     }
 
@@ -162,6 +167,8 @@ public struct ChatComposerView: View {
                         ComposerTextView(
                             text: $draftText,
                             measuredHeight: $textHeight,
+                            channelID: channel.id,
+                            emoteManager: emoteManager,
                             placeholder: placeholderText,
                             textColor: palette.primaryText.nsColor,
                             placeholderColor: palette.timestampText.nsColor,
@@ -457,6 +464,188 @@ public struct ChatComposerView: View {
     }
 }
 
+// MARK: - Inline Composer Emote Attachment & Codec
+
+@MainActor
+private final class ComposerEmoteAttachment: NSTextAttachment {
+    let emote: Emote
+    let isAnimatedOverlay: Bool
+
+    init(emote: Emote, media: DecodedEmoteMedia, font: NSFont, emoteHeight: CGFloat, animate: Bool) {
+        self.emote = emote
+        let useAnimatedOverlay = animate && media.isAnimated
+        self.isAnimatedOverlay = useAnimatedOverlay
+        super.init(data: nil, ofType: nil)
+
+        let ratio: Double
+        if let cg = media.firstFrame, cg.height > 0 {
+            ratio = max(0.4, min(3.2, Double(cg.width) / Double(cg.height)))
+        } else {
+            ratio = max(0.4, min(3.2, emote.aspectRatio))
+        }
+        let width = round(emoteHeight * CGFloat(ratio))
+        let size = NSSize(width: width, height: emoteHeight)
+        let yOffset = round((font.ascender + font.descender - emoteHeight) * 0.5)
+        self.bounds = CGRect(x: 0, y: yOffset, width: width, height: emoteHeight)
+
+        if useAnimatedOverlay {
+            self.image = ComposerEmoteCodec.transparentPlaceholder(size: size)
+        } else if let cg = media.firstFrame {
+            self.image = NSImage(cgImage: cg, size: size)
+        }
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+}
+
+@MainActor
+private enum ComposerEmoteCodec {
+    static let emoteHeight: CGFloat = 18
+    private static var transparentCache: [String: NSImage] = [:]
+
+    static func transparentPlaceholder(size: NSSize) -> NSImage {
+        let key = "\(Int(size.width))x\(Int(size.height))"
+        if let cached = transparentCache[key] { return cached }
+        let img = NSImage(size: size)
+        transparentCache[key] = img
+        return img
+    }
+
+    /// Serializes an attributed string containing `ComposerEmoteAttachment`s back to plain Twitch text.
+    static func plainText(from attributed: NSAttributedString) -> String {
+        let total = attributed.length
+        guard total > 0 else { return "" }
+        let nsStr = attributed.string as NSString
+        var output = ""
+        output.reserveCapacity(total)
+
+        attributed.enumerateAttribute(.attachment, in: NSRange(location: 0, length: total), options: []) { value, range, _ in
+            if let emoteAttachment = value as? ComposerEmoteAttachment {
+                for _ in 0..<range.length {
+                    output.append(emoteAttachment.emote.code)
+                }
+            } else {
+                let chunk = nsStr.substring(with: range)
+                if chunk.contains("\u{FFFC}") {
+                    output.append(chunk.replacingOccurrences(of: "\u{FFFC}", with: ""))
+                } else {
+                    output.append(chunk)
+                }
+            }
+        }
+        return output
+    }
+
+    /// Estimates the visual single-line width accounting for whitespace-terminated inline emotes.
+    static func estimatedSingleLineWidth(
+        for text: String,
+        snapshot: ChannelEmoteSnapshot,
+        emoteManager: EmoteManager
+    ) -> CGFloat {
+        let font = ComposerTextView.composerFont
+        let attrs: [NSAttributedString.Key: Any] = [.font: font]
+        let ns = text as NSString
+        let len = ns.length
+        var totalWidth: CGFloat = 0
+        var i = 0
+
+        while i < len {
+            let ch = ns.character(at: i)
+            if isWhitespaceUTF16(ch) {
+                let start = i
+                while i < len && isWhitespaceUTF16(ns.character(at: i)) { i += 1 }
+                totalWidth += ns.substring(with: NSRange(location: start, length: i - start)).size(withAttributes: attrs).width
+            } else {
+                let start = i
+                while i < len && !isWhitespaceUTF16(ns.character(at: i)) { i += 1 }
+                let token = ns.substring(with: NSRange(location: start, length: i - start))
+                // Only tokens followed by whitespace are converted to inline emotes
+                if i < len, let emote = snapshot.lookupAll(token), let media = emoteManager.cachedMedia(forKey: emote.cacheKey) {
+                    let ratio: Double
+                    if let cg = media.firstFrame, cg.height > 0 {
+                        ratio = max(0.4, min(3.2, Double(cg.width) / Double(cg.height)))
+                    } else {
+                        ratio = max(0.4, min(3.2, emote.aspectRatio))
+                    }
+                    totalWidth += round(emoteHeight * CGFloat(ratio))
+                } else {
+                    totalWidth += (token as NSString).size(withAttributes: attrs).width
+                }
+            }
+        }
+        return totalWidth
+    }
+
+    /// Builds an attributed string from plain text, converting every whitespace-terminated emote
+    /// code into an inline `ComposerEmoteAttachment` (and triggering loads for uncached emotes).
+    static func buildAttributedString(
+        from text: String,
+        textColor: NSColor,
+        snapshot: ChannelEmoteSnapshot,
+        emoteManager: EmoteManager,
+        onMediaReady: @escaping @MainActor () -> Void
+    ) -> NSAttributedString {
+        let baseAttrs: [NSAttributedString.Key: Any] = [
+            .font: ComposerTextView.composerFont,
+            .foregroundColor: textColor
+        ]
+        let result = NSMutableAttributedString()
+        let ns = text as NSString
+        let len = ns.length
+        var i = 0
+        let animate = EmoteAnimationClock.shared.isEnabled
+
+        while i < len {
+            let ch = ns.character(at: i)
+            if isWhitespaceUTF16(ch) {
+                let start = i
+                while i < len && isWhitespaceUTF16(ns.character(at: i)) { i += 1 }
+                result.append(NSAttributedString(string: ns.substring(with: NSRange(location: start, length: i - start)), attributes: baseAttrs))
+            } else {
+                let start = i
+                while i < len && !isWhitespaceUTF16(ns.character(at: i)) { i += 1 }
+                let token = ns.substring(with: NSRange(location: start, length: i - start))
+                if i < len, let emote = snapshot.lookupAll(token) {
+                    if let media = emoteManager.cachedMedia(forKey: emote.cacheKey) {
+                        let attachment = ComposerEmoteAttachment(
+                            emote: emote,
+                            media: media,
+                            font: ComposerTextView.composerFont,
+                            emoteHeight: emoteHeight,
+                            animate: animate
+                        )
+                        let attStr = NSMutableAttributedString(attachment: attachment)
+                        attStr.addAttributes(baseAttrs, range: NSRange(location: 0, length: attStr.length))
+                        result.append(attStr)
+                    } else {
+                        result.append(NSAttributedString(string: token, attributes: baseAttrs))
+                        emoteManager.loadMedia(key: emote.cacheKey, url: emote.imageURL, maxPixelSize: 64) { loaded in
+                            guard loaded != nil else { return }
+                            Task { @MainActor in onMediaReady() }
+                        }
+                    }
+                } else {
+                    result.append(NSAttributedString(string: token, attributes: baseAttrs))
+                }
+            }
+        }
+        return result
+    }
+
+    @inline(__always)
+    static func isWhitespaceUTF16(_ u: unichar) -> Bool {
+        u == 0x20 || u == 0x09 || u == 0x0A || u == 0x0D || u == 0xA0
+    }
+
+    @inline(__always)
+    static func isBoundaryUTF16(_ u: unichar) -> Bool {
+        isWhitespaceUTF16(u) || u == 0xFFFC
+    }
+}
+
 // MARK: - Native Auto-Growing Multiline AppKit NSTextView Bridge
 
 private struct ComposerTextView: NSViewRepresentable {
@@ -468,6 +657,8 @@ private struct ComposerTextView: NSViewRepresentable {
     @Environment(\.chatterCursorTrackingEnabled) private var isCursorTrackingEnabled
     @Binding var text: String
     @Binding var measuredHeight: CGFloat
+    let channelID: String
+    let emoteManager: EmoteManager
     let placeholder: String
     let textColor: NSColor
     let placeholderColor: NSColor
@@ -493,10 +684,12 @@ private struct ComposerTextView: NSViewRepresentable {
 
         let textView = ComposerNSTextView()
         textView.delegate = context.coordinator
+        textView.wantsLayer = true
         textView.drawsBackground = false
         textView.focusRingType = .none
-        textView.isRichText = false
+        textView.isRichText = true
         textView.importsGraphics = false
+        textView.allowsImageEditing = false
         textView.allowsUndo = true
         textView.isAutomaticQuoteSubstitutionEnabled = false
         textView.isAutomaticDashSubstitutionEnabled = false
@@ -508,7 +701,7 @@ private struct ComposerTextView: NSViewRepresentable {
         textView.typingAttributes = [.font: Self.composerFont, .foregroundColor: textColor]
         textView.placeholderText = placeholder
         textView.placeholderColor = placeholderColor
-        textView.textContainerInset = NSSize(width: 0, height: 3)
+        textView.textContainerInset = NSSize(width: 0, height: 2)
         textView.textContainer?.lineFragmentPadding = 0
         textView.textContainer?.containerSize = NSSize(width: 240, height: CGFloat.greatestFiniteMagnitude)
         textView.textContainer?.widthTracksTextView = true
@@ -524,6 +717,7 @@ private struct ComposerTextView: NSViewRepresentable {
         scrollView.documentView = textView
         scrollView.onWidthChanged = { [weak coord = context.coordinator] in
             coord?.recalculateHeight(for: scrollView)
+            coord?.textView?.repositionEmoteOverlays()
         }
         context.coordinator.scrollView = scrollView
         context.coordinator.textView = textView
@@ -539,12 +733,11 @@ private struct ComposerTextView: NSViewRepresentable {
             nsView.isHidden = !isCursorTrackingEnabled
         }
 
-        if textView.string != text {
-            textView.string = text
-            textView.typingAttributes = [.font: Self.composerFont, .foregroundColor: textColor]
-            textView.selectedRange = NSRange(location: (text as NSString).length, length: 0)
-            textView.needsDisplay = true
-            coord.recalculateHeight(for: nsView)
+        let currentPlain = ComposerEmoteCodec.plainText(from: textView.attributedString())
+        let channelChanged = coord.lastChannelID != channelID
+        if currentPlain != text || channelChanged {
+            coord.lastChannelID = channelID
+            coord.applyExternalText(text, to: textView, scrollView: nsView)
         }
 
         if coord.lastTextColor != textColor {
@@ -552,6 +745,9 @@ private struct ComposerTextView: NSViewRepresentable {
             textView.textColor = textColor
             textView.insertionPointColor = textColor
             textView.typingAttributes = [.font: Self.composerFont, .foregroundColor: textColor]
+            if let storage = textView.textStorage, storage.length > 0 {
+                storage.addAttribute(.foregroundColor, value: textColor, range: NSRange(location: 0, length: storage.length))
+            }
         }
 
         if coord.lastPlaceholder != placeholder || coord.lastPlaceholderColor != placeholderColor {
@@ -571,7 +767,7 @@ private struct ComposerTextView: NSViewRepresentable {
                 if window.firstResponder !== textView {
                     window.makeFirstResponder(textView)
                 }
-                let end = (textView.string as NSString).length
+                let end = textView.textStorage?.length ?? 0
                 textView.selectedRange = NSRange(location: end, length: 0)
                 return true
             }
@@ -611,6 +807,23 @@ private struct ComposerTextView: NSViewRepresentable {
         var placeholderText: String = ""
         var placeholderColor: NSColor = .secondaryLabelColor
         var onBecameFirstResponder: (() -> Void)?
+        private var activeEmoteBindings: [(layer: AnimatedEmoteLayer, range: NSRange)] = []
+
+        deinit {
+            let bindings = activeEmoteBindings
+            Task { @MainActor in
+                for binding in bindings {
+                    EmoteAnimationClock.shared.unregister(binding.layer)
+                }
+            }
+        }
+
+        override func viewWillMove(toWindow newWindow: NSWindow?) {
+            if newWindow == nil {
+                clearEmoteOverlays()
+            }
+            super.viewWillMove(toWindow: newWindow)
+        }
 
         override func becomeFirstResponder() -> Bool {
             let ok = super.becomeFirstResponder()
@@ -620,9 +833,100 @@ private struct ComposerTextView: NSViewRepresentable {
             return ok
         }
 
+        // Preserve plain Twitch emote codes when copying or cutting inline emotes.
+        override func copy(_ sender: Any?) {
+            let sel = selectedRange()
+            guard sel.length > 0, let storage = textStorage else { return }
+            let sub = storage.attributedSubstring(from: sel)
+            let plain = ComposerEmoteCodec.plainText(from: sub)
+            let pb = NSPasteboard.general
+            pb.clearContents()
+            pb.setString(plain, forType: .string)
+        }
+
+        override func cut(_ sender: Any?) {
+            let sel = selectedRange()
+            guard sel.length > 0, let storage = textStorage else { return }
+            copy(sender)
+            if shouldChangeText(in: sel, replacementString: "") {
+                storage.replaceCharacters(in: sel, with: "")
+                didChangeText()
+            }
+        }
+
+        override func paste(_ sender: Any?) {
+            pasteAsPlainText(sender)
+        }
+
+        func clearEmoteOverlays() {
+            for binding in activeEmoteBindings {
+                EmoteAnimationClock.shared.unregister(binding.layer)
+                binding.layer.removeFromSuperlayer()
+            }
+            activeEmoteBindings.removeAll(keepingCapacity: true)
+        }
+
+        func syncEmoteOverlays(emoteManager: EmoteManager) {
+            clearEmoteOverlays()
+            guard EmoteAnimationClock.shared.isEnabled,
+                  let storage = textStorage,
+                  let lm = layoutManager,
+                  let tc = textContainer,
+                  storage.length > 0 else { return }
+
+            lm.ensureLayout(for: tc)
+            let fullRange = NSRange(location: 0, length: storage.length)
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            storage.enumerateAttribute(.attachment, in: fullRange, options: []) { value, range, _ in
+                guard let emoteAtt = value as? ComposerEmoteAttachment,
+                      emoteAtt.isAnimatedOverlay,
+                      let media = emoteManager.cachedMedia(forKey: emoteAtt.emote.cacheKey),
+                      media.isAnimated else { return }
+                let gr = lm.glyphRange(forCharacterRange: range, actualCharacterRange: nil)
+                var rect = lm.boundingRect(forGlyphRange: gr, in: tc)
+                rect.origin.x += textContainerOrigin.x
+                rect.origin.y += textContainerOrigin.y
+                let layer = AnimatedEmoteLayer()
+                layer.hostView = self
+                layer.frame = rect
+                layer.media = media
+                self.layer?.addSublayer(layer)
+                self.activeEmoteBindings.append((layer: layer, range: range))
+                EmoteAnimationClock.shared.register(layer)
+            }
+            CATransaction.commit()
+        }
+
+        func repositionEmoteOverlays() {
+            guard !activeEmoteBindings.isEmpty,
+                  let storage = textStorage,
+                  let lm = layoutManager,
+                  let tc = textContainer,
+                  storage.length > 0 else { return }
+            lm.ensureLayout(for: tc)
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            for binding in activeEmoteBindings where NSMaxRange(binding.range) <= storage.length {
+                let gr = lm.glyphRange(forCharacterRange: binding.range, actualCharacterRange: nil)
+                var rect = lm.boundingRect(forGlyphRange: gr, in: tc)
+                rect.origin.x += textContainerOrigin.x
+                rect.origin.y += textContainerOrigin.y
+                binding.layer.frame = rect
+            }
+            CATransaction.commit()
+        }
+
+        override func layout() {
+            super.layout()
+            if !activeEmoteBindings.isEmpty {
+                repositionEmoteOverlays()
+            }
+        }
+
         override func draw(_ dirtyRect: NSRect) {
             super.draw(dirtyRect)
-            if string.isEmpty && !placeholderText.isEmpty {
+            if (textStorage?.length ?? 0) == 0 && !placeholderText.isEmpty {
                 let style = NSMutableParagraphStyle()
                 style.lineBreakMode = .byTruncatingTail
                 let attrs: [NSAttributedString.Key: Any] = [
@@ -632,7 +936,7 @@ private struct ComposerTextView: NSViewRepresentable {
                 ]
                 let drawRect = NSRect(
                     x: textContainerInset.width,
-                    y: textContainerInset.height,
+                    y: textContainerInset.height + 1,
                     width: max(0, bounds.width - textContainerInset.width * 2),
                     height: max(0, bounds.height - textContainerInset.height * 2)
                 )
@@ -641,26 +945,168 @@ private struct ComposerTextView: NSViewRepresentable {
         }
     }
 
+    @MainActor
     final class Coordinator: NSObject, NSTextViewDelegate {
         var parent: ComposerTextView
         weak var scrollView: ComposerScrollView?
         weak var textView: ComposerNSTextView?
+        var lastChannelID: String = ""
         var lastPlaceholder: String = ""
         var lastTextColor: NSColor?
         var lastPlaceholderColor: NSColor?
         var lastFocusToken: Int = 0
+        private var isTransformingEmotes = false
 
         init(_ parent: ComposerTextView) {
             self.parent = parent
         }
 
+        func applyExternalText(_ newText: String, to tv: ComposerNSTextView, scrollView: ComposerScrollView) {
+            guard !isTransformingEmotes else { return }
+            isTransformingEmotes = true
+            defer { isTransformingEmotes = false }
+
+            let snapshot = parent.emoteManager.snapshot(for: parent.channelID)
+            let channelID = parent.channelID
+            let built = ComposerEmoteCodec.buildAttributedString(
+                from: newText,
+                textColor: parent.textColor,
+                snapshot: snapshot,
+                emoteManager: parent.emoteManager
+            ) { [weak self] in
+                guard let self, self.parent.channelID == channelID, let tv = self.textView else { return }
+                self.replaceCompletedEmoteTokens(in: tv)
+            }
+
+            tv.undoManager?.removeAllActions()
+            tv.textStorage?.setAttributedString(built)
+            tv.typingAttributes = [.font: ComposerTextView.composerFont, .foregroundColor: parent.textColor]
+            tv.selectedRange = NSRange(location: built.length, length: 0)
+            tv.needsDisplay = true
+            recalculateHeight(for: scrollView)
+            tv.syncEmoteOverlays(emoteManager: parent.emoteManager)
+        }
+
         func textDidChange(_ notification: Notification) {
-            guard let tv = notification.object as? NSTextView else { return }
-            parent.text = tv.string
+            guard !isTransformingEmotes, let tv = notification.object as? ComposerNSTextView else { return }
+            let isUndoing = tv.undoManager?.isUndoing ?? false
+            if !tv.hasMarkedText() && !isUndoing {
+                replaceCompletedEmoteTokens(in: tv)
+            }
+            let plain = ComposerEmoteCodec.plainText(from: tv.attributedString())
+            if parent.text != plain {
+                parent.text = plain
+            }
+            tv.typingAttributes = [.font: ComposerTextView.composerFont, .foregroundColor: parent.textColor]
             tv.needsDisplay = true
             if let sv = scrollView {
                 recalculateHeight(for: sv)
             }
+            tv.syncEmoteOverlays(emoteManager: parent.emoteManager)
+        }
+
+        /// Scans the composer textStorage for plain-text emote codes immediately followed by
+        /// whitespace and swaps them in-place for `ComposerEmoteAttachment`s while preserving caret position.
+        func replaceCompletedEmoteTokens(in tv: ComposerNSTextView) {
+            guard !isTransformingEmotes,
+                  !tv.hasMarkedText(),
+                  let storage = tv.textStorage,
+                  storage.length > 0 else { return }
+
+            let snapshot = parent.emoteManager.snapshot(for: parent.channelID)
+            let ns = storage.string as NSString
+            let len = ns.length
+            let selection = tv.selectedRange()
+            let channelID = parent.channelID
+
+            struct Match {
+                let range: NSRange
+                let emote: Emote
+                let media: DecodedEmoteMedia
+            }
+
+            var matches: [Match] = []
+            var i = 0
+            while i < len {
+                let ch = ns.character(at: i)
+                if ComposerEmoteCodec.isBoundaryUTF16(ch) {
+                    i += 1
+                    continue
+                }
+                let start = i
+                while i < len && !ComposerEmoteCodec.isBoundaryUTF16(ns.character(at: i)) {
+                    i += 1
+                }
+                // Only replace once terminated by whitespace (space / tab / newline)
+                guard i < len && ComposerEmoteCodec.isWhitespaceUTF16(ns.character(at: i)) else {
+                    continue
+                }
+                let tokenRange = NSRange(location: start, length: i - start)
+                // Do not disturb active non-empty text selection
+                if selection.length > 0 && NSIntersectionRange(selection, tokenRange).length > 0 {
+                    continue
+                }
+                let token = ns.substring(with: tokenRange)
+                guard let emote = snapshot.lookupAll(token) else { continue }
+
+                if let media = parent.emoteManager.cachedMedia(forKey: emote.cacheKey) {
+                    matches.append(Match(range: tokenRange, emote: emote, media: media))
+                } else {
+                    parent.emoteManager.loadMedia(key: emote.cacheKey, url: emote.imageURL, maxPixelSize: 64) { [weak self] loaded in
+                        guard loaded != nil else { return }
+                        Task { @MainActor in
+                            guard let self, self.parent.channelID == channelID, let tv = self.textView else { return }
+                            self.replaceCompletedEmoteTokens(in: tv)
+                        }
+                    }
+                }
+            }
+
+            guard !matches.isEmpty else { return }
+
+            isTransformingEmotes = true
+            defer { isTransformingEmotes = false }
+
+            let baseAttrs: [NSAttributedString.Key: Any] = [
+                .font: ComposerTextView.composerFont,
+                .foregroundColor: parent.textColor
+            ]
+            let animate = EmoteAnimationClock.shared.isEnabled
+            var newSel = selection
+
+            // Use undo-aware insertText(_:replacementRange:) back-to-front so ⌘Z cleanly reverts
+            // an inline emote back to its text code without ever corrupting undo ranges.
+            tv.undoManager?.beginUndoGrouping()
+            for match in matches.reversed() {
+                let attachment = ComposerEmoteAttachment(
+                    emote: match.emote,
+                    media: match.media,
+                    font: ComposerTextView.composerFont,
+                    emoteHeight: ComposerEmoteCodec.emoteHeight,
+                    animate: animate
+                )
+                let attStr = NSMutableAttributedString(attachment: attachment)
+                attStr.addAttributes(baseAttrs, range: NSRange(location: 0, length: attStr.length))
+                tv.insertText(attStr, replacementRange: match.range)
+
+                let delta = attStr.length - match.range.length
+                if newSel.location >= NSMaxRange(match.range) {
+                    newSel.location += delta
+                } else if newSel.location > match.range.location {
+                    newSel.location = match.range.location + attStr.length
+                }
+            }
+            tv.undoManager?.endUndoGrouping()
+
+            newSel.location = max(0, min(newSel.location, storage.length))
+            newSel.length = min(newSel.length, storage.length - newSel.location)
+            tv.selectedRange = newSel
+            tv.typingAttributes = baseAttrs
+            tv.needsDisplay = true
+            if let sv = scrollView {
+                recalculateHeight(for: sv)
+            }
+            tv.syncEmoteOverlays(emoteManager: parent.emoteManager)
         }
 
         func recalculateHeight(for scrollView: ComposerScrollView) {

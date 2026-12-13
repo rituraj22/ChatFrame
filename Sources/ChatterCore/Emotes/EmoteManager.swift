@@ -29,6 +29,16 @@ public struct ChannelEmoteSnapshot: Sendable {
         channelEmotes[code] ?? globalEmotes[code]
     }
 
+    /// Resolves an emote across Twitch channel/global and 7TV/BTTV/FFZ channel/global sets
+    /// for inline previewing in the chat composer.
+    @inline(__always)
+    public func lookupAll(_ code: String) -> Emote? {
+        twitchChannelEmotes[code]
+            ?? channelEmotes[code]
+            ?? globalEmotes[code]
+            ?? twitchGlobalEmotes[code]
+    }
+
     /// All channel-specific emotes (Twitch channel + 7TV/BTTV/FFZ channel), sorted cleanly for display at the top of the picker.
     public var pickerChannelEmotes: [Emote] {
         var seen = Set<String>()
