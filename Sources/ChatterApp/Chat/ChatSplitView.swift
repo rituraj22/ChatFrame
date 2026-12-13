@@ -23,7 +23,11 @@ public struct ChatSplitView: View {
     public let canClose: Bool
     public let isZoomed: Bool
     public let isTabVisible: Bool
-    public let onStartDragHeader: () -> Void
+    public let isBeingDragged: Bool
+    public let workspaceCoordSpaceName: String
+    public let shouldSuppressHeaderTap: () -> Bool
+    public let onHeaderDragChanged: (String, Bool, CGPoint) -> Void
+    public let onHeaderDragEnded: (CGPoint) -> Void
     public let onRequestAddPane: (PaneAddAction) -> Void
     public let onRequestChangeChannel: () -> Void
     public let onRequestHistoryBrowser: (String) -> Void
@@ -351,25 +355,26 @@ public struct ChatSplitView: View {
             Rectangle().fill(Color(rgb: palette.border).opacity(0.65)).frame(height: 0.5)
         }
         .contentShape(Rectangle())
-        .onTapGesture {
-            engine.focusLeaf(leaf.id, channel: leaf.channel)
-        }
         .onHover { hovering in
             withAnimation(.easeOut(duration: 0.14)) {
                 isHeaderHovered = hovering
             }
         }
-        // Drag ANY split header directly onto another split to Swap or Rearrange!
-        .onDrag {
-            onStartDragHeader()
-            let payload = "chatter-leaf:\(leaf.id.uuidString)" as NSString
-            return NSItemProvider(object: payload)
-        } preview: {
-            dragHeaderPreview(title: displayChannelName)
-        }
         .contextMenu {
             streamerContextMenu
         }
+    }
+
+    private func headerDragGesture(displayChannelName: String) -> some Gesture {
+        DragGesture(minimumDistance: 5, coordinateSpace: .named(workspaceCoordSpaceName))
+            .onChanged { value in
+                guard canClose else { return }
+                onHeaderDragChanged(displayChannelName, channel.streamInfo.isLive, value.location)
+            }
+            .onEnded { value in
+                guard canClose else { return }
+                onHeaderDragEnded(value.location)
+            }
     }
 
     @ViewBuilder
@@ -391,22 +396,32 @@ public struct ChatSplitView: View {
             && w >= 240
 
         HStack(spacing: isUltraTight ? 4 : 6) {
-            streamerIdentityChip(
-                displayChannelName: displayChannelName,
-                isUltraTight: isUltraTight,
-                showViewers: showViewers,
-                showStatusIcons: showStatusIcons
-            )
+            // Left + middle draggable region: grab streamer name, live title, or blank header space to rearrange panes.
+            HStack(spacing: isUltraTight ? 4 : 6) {
+                streamerIdentityChip(
+                    displayChannelName: displayChannelName,
+                    isUltraTight: isUltraTight,
+                    showViewers: showViewers,
+                    showStatusIcons: showStatusIcons
+                )
 
-            if showInlineTitle {
-                inlineStreamTitleButton
+                if showInlineTitle {
+                    inlineStreamTitleView
+                }
+
+                Spacer(minLength: 2)
             }
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
+            .contentShape(Rectangle())
+            .onTapGesture {
+                guard !shouldSuppressHeaderTap() else { return }
+                engine.focusLeaf(leaf.id, channel: leaf.channel)
+            }
+            .simultaneousGesture(headerDragGesture(displayChannelName: displayChannelName))
 
             if showHype {
                 hypePulseButton
             }
-
-            Spacer(minLength: 2)
 
             if channel.isSyncingHistory && !isUltraTight {
                 ProgressView().controlSize(.mini)
@@ -450,7 +465,7 @@ public struct ChatSplitView: View {
         let isNotifyLive = (leaf.kind == .twitch) && engine.isLiveNotificationEnabled(for: leaf.channel)
 
         HStack(spacing: isUltraTight ? 4 : 5) {
-            if canClose && (isHeaderHovered || isChannelTitleHovered) {
+            if canClose && (isHeaderHovered || isChannelTitleHovered || isBeingDragged) {
                 Image(systemName: "line.3.horizontal")
                     .font(.system(size: 9.5, weight: .semibold))
                     .foregroundStyle(Color(rgb: palette.timestampText))
@@ -530,43 +545,44 @@ public struct ChatSplitView: View {
             withAnimation(.easeOut(duration: 0.1)) { isChannelTitleHovered = hovering }
         }
         .onTapGesture {
+            guard !shouldSuppressHeaderTap() else { return }
             engine.focusLeaf(leaf.id, channel: leaf.channel)
             onRequestChangeChannel()
         }
         .help(canClose ? "Click to switch channel · Drag header to rearrange" : "Click to switch channel")
     }
 
-    private var inlineStreamTitleButton: some View {
-        Button {
-            showStreamInfoPopover.toggle()
-        } label: {
-            HStack(spacing: 5) {
-                Text("·")
-                    .font(.system(size: 11, weight: .bold))
-                    .foregroundStyle(Color(rgb: palette.timestampText).opacity(0.65))
-                Text(channel.streamInfo.title)
-                    .font(.system(size: 11.5))
-                    .foregroundStyle(isStreamTitleHovered ? Color(rgb: palette.primaryText) : Color(rgb: palette.timestampText))
-                    .lineLimit(1)
-                    .truncationMode(.tail)
-            }
-            .padding(.horizontal, 6)
-            .padding(.vertical, 3.5)
-            .background(
-                RoundedRectangle(cornerRadius: 6)
-                    .fill(isStreamTitleHovered ? ChatterChromeStyle.hoverFill(palette: palette) : Color.clear)
-            )
-            .overlay(
-                RoundedRectangle(cornerRadius: 6)
-                    .stroke(isStreamTitleHovered ? ChatterChromeStyle.hoverBorder(palette: palette) : Color.clear, lineWidth: 0.6)
-            )
+    private var inlineStreamTitleView: some View {
+        HStack(spacing: 5) {
+            Text("·")
+                .font(.system(size: 11, weight: .bold))
+                .foregroundStyle(Color(rgb: palette.timestampText).opacity(0.65))
+            Text(channel.streamInfo.title)
+                .font(.system(size: 11.5))
+                .foregroundStyle(isStreamTitleHovered ? Color(rgb: palette.primaryText) : Color(rgb: palette.timestampText))
+                .lineLimit(1)
+                .truncationMode(.tail)
         }
-        .buttonStyle(.chatterChrome)
+        .padding(.horizontal, 6)
+        .padding(.vertical, 3.5)
+        .background(
+            RoundedRectangle(cornerRadius: 6)
+                .fill(isStreamTitleHovered ? ChatterChromeStyle.hoverFill(palette: palette) : Color.clear)
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 6)
+                .stroke(isStreamTitleHovered ? ChatterChromeStyle.hoverBorder(palette: palette) : Color.clear, lineWidth: 0.6)
+        )
+        .contentShape(Rectangle())
         .layoutPriority(-1)
         .onHover { hovering in
             withAnimation(.easeOut(duration: 0.1)) { isStreamTitleHovered = hovering }
         }
-        .help(streamTooltip)
+        .onTapGesture {
+            guard !shouldSuppressHeaderTap() else { return }
+            showStreamInfoPopover.toggle()
+        }
+        .help(canClose ? "\(streamTooltip)\nDrag to rearrange pane" : streamTooltip)
         .popover(isPresented: $showStreamInfoPopover, arrowEdge: .bottom) {
             streamInfoPopoverView
         }
@@ -707,22 +723,6 @@ public struct ChatSplitView: View {
         .fixedSize()
         .layoutPriority(2)
         .transition(.opacity)
-    }
-
-    @ViewBuilder
-    private func dragHeaderPreview(title: String) -> some View {
-        HStack(spacing: 6) {
-            Image(systemName: "arrow.up.and.down.and.arrow.left.and.right")
-                .font(.system(size: 10, weight: .bold))
-                .foregroundStyle(Color(rgb: palette.accent))
-            Text(title)
-                .font(.system(size: 12, weight: .semibold))
-                .foregroundStyle(Color(rgb: palette.primaryText))
-        }
-        .padding(.horizontal, 12)
-        .padding(.vertical, 6)
-        .background(Color(rgb: palette.elevatedSurface), in: Capsule())
-        .overlay(Capsule().stroke(Color(rgb: palette.accent), lineWidth: 1.2))
     }
 
     @ViewBuilder

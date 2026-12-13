@@ -1,11 +1,10 @@
 import SwiftUI
 import AppKit
-import UniformTypeIdentifiers
 import ChatterCore
 
 /// Recursive draggable split-pane tree supporting:
 /// - Unlimited horizontal & vertical splits with resizable dividers (double-click divider to reset 50/50)
-/// - Unified workspace-level drag-and-drop with zero duplicate seams and zero no-op targets:
+/// - Direct 120fps workspace-coordinate header drag-and-drop (no cross-app `NSDraggingSession` / `.onDrop` races):
 ///   Swap (center), Stack Above/Below (top/bottom edges), Move Here (unified column seams), Move to Left/Right (outer edges).
 public struct SplitContainerView: View {
     @ObservedObject public var engine: ChatEngine
@@ -19,11 +18,10 @@ public struct SplitContainerView: View {
     public let onRequestHistoryBrowser: (String) -> Void
     public let onOpenSettings: (SettingsView.Section) -> Void
 
-    @State private var draggedLeafID: UUID? = nil
-    @State private var activeDropTarget: WorkspaceSplitDropTarget? = nil
-    @State private var dragCleanupMonitor: Any? = nil
+    @StateObject private var dragCoordinator = SplitPaneDragCoordinator()
 
     private var palette: ThemePalette { settingsStore.activePalette }
+    private var workspaceCoordSpaceName: String { "chatterSplitWorkspace:\(tabID.uuidString)" }
 
     public init(
         engine: ChatEngine,
@@ -51,6 +49,14 @@ public struct SplitContainerView: View {
 
     public var body: some View {
         GeometryReader { geo in
+            let _ = dragCoordinator.syncContext(
+                node: node,
+                containerSize: geo.size,
+                tabID: tabID,
+                totalLeaves: totalLeaves,
+                engine: engine
+            )
+
             ZStack {
                 SplitNodeRecursiveView(
                     engine: engine,
@@ -59,89 +65,336 @@ public struct SplitContainerView: View {
                     tabID: tabID,
                     totalLeaves: totalLeaves,
                     isTabVisible: isTabVisible,
-                    draggedLeafID: $draggedLeafID,
+                    workspaceCoordSpaceName: workspaceCoordSpaceName,
+                    dragCoordinator: dragCoordinator,
                     onRequestAddPane: onRequestAddPane,
                     onRequestChangeChannel: onRequestChangeChannel,
                     onRequestHistoryBrowser: onRequestHistoryBrowser,
                     onOpenSettings: onOpenSettings
                 )
 
-                // Single unified workspace-level drop target & preview overlay (mounted ONLY while dragging)
-                if let srcID = draggedLeafID, totalLeaves > 1 {
-                    let layout = SplitWorkspaceLayoutGeometry.collect(node: node, in: geo.size)
+                // Live workspace drop target overlay + floating cursor pill (rendered strictly while dragging)
+                if let srcID = dragCoordinator.draggedLeafID, totalLeaves > 1 {
                     let showLeftHint = !node.wouldBeNoOp(sourceLeafID: srcID, targetLeafID: nil, placement: .rootLeftPane)
                     let showRightHint = !node.wouldBeNoOp(sourceLeafID: srcID, targetLeafID: nil, placement: .rootRightPane)
 
                     WorkspaceDropPreviewOverlay(
-                        target: activeDropTarget,
+                        target: dragCoordinator.activeDropTarget,
                         containerSize: geo.size,
                         palette: palette,
                         showLeftEdgeHint: showLeftHint,
                         showRightEdgeHint: showRightHint
                     )
                     .allowsHitTesting(false)
-                    .animation(.easeOut(duration: 0.12), value: activeDropTarget)
+                    .animation(.easeOut(duration: 0.12), value: dragCoordinator.activeDropTarget)
 
-                    // Transparent full-workspace drop receiver: eliminates all duplicate seams & pane/rail conflicts
-                    Color.black.opacity(0.001)
-                        .contentShape(Rectangle())
-                        .onDrop(
-                            of: [UTType.text],
-                            delegate: WorkspaceSplitDropDelegate(
-                                node: node,
-                                layout: layout,
-                                containerSize: geo.size,
-                                tabID: tabID,
-                                draggedLeafID: $draggedLeafID,
-                                activeTarget: $activeDropTarget,
-                                engine: engine
-                            )
-                        )
+                    FloatingPaneDragPill(
+                        title: dragCoordinator.draggedTitle,
+                        isLive: dragCoordinator.draggedIsLive,
+                        palette: palette
+                    )
+                    .position(
+                        x: min(max(64, dragCoordinator.pointerLocation.x), max(64, geo.size.width - 64)),
+                        y: min(max(20, dragCoordinator.pointerLocation.y - 16), max(20, geo.size.height - 20))
+                    )
+                    .allowsHitTesting(false)
                 }
             }
-        }
-        .onChange(of: draggedLeafID) { _, newValue in
-            if newValue != nil {
-                installDragCleanupMonitor()
-            } else {
-                activeDropTarget = nil
-                removeDragCleanupMonitor()
-            }
+            .coordinateSpace(name: workspaceCoordSpaceName)
         }
         .onDisappear {
-            draggedLeafID = nil
-            activeDropTarget = nil
-            removeDragCleanupMonitor()
+            dragCoordinator.cancelDrag()
+        }
+        .onChange(of: isTabVisible) { _, visible in
+            if !visible {
+                dragCoordinator.cancelDrag()
+            }
         }
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didResignActiveNotification)) { _ in
-            if draggedLeafID != nil {
-                draggedLeafID = nil
-                activeDropTarget = nil
+            dragCoordinator.cancelDrag()
+        }
+    }
+}
+
+/// Manages direct 120fps workspace-coordinate drag rearrangement for split pane headers.
+/// Completely bypasses macOS `NSDraggingSession` / `.onDrop` so drags work identically on every
+/// macOS version with zero drop-registration races, zero pasteboard pollution, and instant Esc cancel.
+@MainActor
+final class SplitPaneDragCoordinator: ObservableObject {
+    @Published var draggedLeafID: UUID? = nil
+    @Published var draggedTitle: String = ""
+    @Published var draggedIsLive: Bool = false
+    @Published var pointerLocation: CGPoint = .zero
+    @Published var activeDropTarget: WorkspaceSplitDropTarget? = nil
+
+    // Non-@Published live context synced from SplitContainerView.body
+    private var node: SplitNode = .leaf(SplitLeaf(channel: ""))
+    private var containerSize: CGSize = .zero
+    private var tabID: UUID = UUID()
+    private var totalLeaves: Int = 1
+    private weak var engine: ChatEngine?
+
+    private var cachedLayout: SplitWorkspaceLayoutGeometry?
+    private var dragCancelled = false
+    private var lastDragEndedAt: Date = .distantPast
+    private var escMonitor: Any?
+
+    var didRecentlyFinishDrag: Bool {
+        draggedLeafID != nil || Date().timeIntervalSince(lastDragEndedAt) < 0.22
+    }
+
+    func syncContext(
+        node: SplitNode,
+        containerSize: CGSize,
+        tabID: UUID,
+        totalLeaves: Int,
+        engine: ChatEngine
+    ) {
+        self.node = node
+        self.containerSize = containerSize
+        self.tabID = tabID
+        self.totalLeaves = totalLeaves
+        self.engine = engine
+    }
+
+    func updateDrag(leafID: UUID, title: String, isLive: Bool, location: CGPoint) {
+        guard totalLeaves > 1 else { return }
+
+        if dragCancelled {
+            return
+        }
+
+        if draggedLeafID != leafID {
+            draggedLeafID = leafID
+            draggedTitle = title
+            draggedIsLive = isLive
+            cachedLayout = SplitWorkspaceLayoutGeometry.collect(node: node, in: containerSize)
+            PointerCursorCoordinator.shared.isPaneDragging = true
+            PointerCursorCoordinator.shared.applyCurrentCursor()
+            installEscMonitor()
+        }
+
+        pointerLocation = location
+
+        let layout = cachedLayout ?? SplitWorkspaceLayoutGeometry.collect(node: node, in: containerSize)
+        let nextTarget = Self.computeTarget(
+            at: location,
+            sourceLeafID: leafID,
+            node: node,
+            layout: layout,
+            containerSize: containerSize
+        )
+        if activeDropTarget != nextTarget {
+            activeDropTarget = nextTarget
+        }
+    }
+
+    func endDrag(leafID: UUID, location: CGPoint) {
+        removeEscMonitor()
+
+        if dragCancelled {
+            dragCancelled = false
+            lastDragEndedAt = Date()
+            PointerCursorCoordinator.shared.isPaneDragging = false
+            PointerCursorCoordinator.shared.applyCurrentCursor()
+            return
+        }
+
+        guard draggedLeafID == leafID else {
+            PointerCursorCoordinator.shared.isPaneDragging = false
+            PointerCursorCoordinator.shared.applyCurrentCursor()
+            return
+        }
+
+        let layout = cachedLayout ?? SplitWorkspaceLayoutGeometry.collect(node: node, in: containerSize)
+        let target = activeDropTarget ?? Self.computeTarget(
+            at: location,
+            sourceLeafID: leafID,
+            node: node,
+            layout: layout,
+            containerSize: containerSize
+        )
+
+        draggedLeafID = nil
+        activeDropTarget = nil
+        cachedLayout = nil
+        lastDragEndedAt = Date()
+        PointerCursorCoordinator.shared.isPaneDragging = false
+        PointerCursorCoordinator.shared.applyCurrentCursor()
+
+        guard let target, let engine else { return }
+        let currentTabID = tabID
+
+        withAnimation(.easeOut(duration: 0.16)) {
+            switch target {
+            case .rootLeft:
+                engine.moveSplitToRootEdge(inTab: currentTabID, sourceLeafID: leafID, placement: .rootLeftPane)
+            case .rootRight:
+                engine.moveSplitToRootEdge(inTab: currentTabID, sourceLeafID: leafID, placement: .rootRightPane)
+            case .seam(_, _, _, let beforeLeafID, let depth):
+                engine.moveSplitToHorizontalSeam(inTab: currentTabID, sourceLeafID: leafID, beforeLeafID: beforeLeafID, horizontalDepth: depth)
+            case .swap(let targetLeafID, _, _):
+                engine.rearrangeSplit(inTab: currentTabID, sourceLeafID: leafID, targetLeafID: targetLeafID, placement: .swap)
+            case .stackAbove(let targetLeafID, _, _):
+                engine.rearrangeSplit(inTab: currentTabID, sourceLeafID: leafID, targetLeafID: targetLeafID, placement: .top)
+            case .stackBelow(let targetLeafID, _, _):
+                engine.rearrangeSplit(inTab: currentTabID, sourceLeafID: leafID, targetLeafID: targetLeafID, placement: .bottom)
             }
         }
     }
 
-    private func installDragCleanupMonitor() {
-        removeDragCleanupMonitor()
-        dragCleanupMonitor = NSEvent.addLocalMonitorForEvents(matching: [.mouseMoved, .leftMouseUp, .leftMouseDown, .keyDown]) { event in
-            // Once the mouse button is released after an aborted/outside drag, clear drag state immediately.
-            if NSEvent.pressedMouseButtons == 0 {
-                DispatchQueue.main.async {
-                    if draggedLeafID != nil {
-                        draggedLeafID = nil
-                        activeDropTarget = nil
-                    }
-                }
+    func cancelDrag() {
+        removeEscMonitor()
+        PointerCursorCoordinator.shared.isPaneDragging = false
+        if draggedLeafID != nil {
+            dragCancelled = true
+            draggedLeafID = nil
+            activeDropTarget = nil
+            cachedLayout = nil
+            lastDragEndedAt = Date()
+            PointerCursorCoordinator.shared.applyCurrentCursor()
+        }
+    }
+
+    func resetCancelFlagIfNeeded() {
+        if draggedLeafID == nil {
+            dragCancelled = false
+        }
+    }
+
+    private func installEscMonitor() {
+        removeEscMonitor()
+        escMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
+            guard let self, self.draggedLeafID != nil else { return event }
+            if event.keyCode == 53 { // Escape cancels drag immediately
+                self.cancelDrag()
+                return nil
             }
             return event
         }
     }
 
-    private func removeDragCleanupMonitor() {
-        if let monitor = dragCleanupMonitor {
-            NSEvent.removeMonitor(monitor)
-            dragCleanupMonitor = nil
+    private func removeEscMonitor() {
+        if let escMonitor {
+            NSEvent.removeMonitor(escMonitor)
+            self.escMonitor = nil
         }
+    }
+
+    deinit {
+        if let escMonitor {
+            NSEvent.removeMonitor(escMonitor)
+        }
+    }
+
+    static func computeTarget(
+        at point: CGPoint,
+        sourceLeafID srcID: UUID,
+        node: SplitNode,
+        layout: SplitWorkspaceLayoutGeometry,
+        containerSize: CGSize
+    ) -> WorkspaceSplitDropTarget? {
+        guard containerSize.width > 20, containerSize.height > 20 else { return nil }
+        // Ignore drops released far outside the workspace bounds
+        let workspaceBounds = CGRect(origin: .zero, size: containerSize).insetBy(dx: -24, dy: -24)
+        guard workspaceBounds.contains(point) else { return nil }
+
+        let clampedPoint = CGPoint(
+            x: min(max(0, point.x), containerSize.width),
+            y: min(max(0, point.y), containerSize.height)
+        )
+
+        let resultingRootCols: Int = {
+            guard let withoutSrc = node.removing(leafID: srcID) else { return max(2, layout.leaves.count) }
+            return withoutSrc.linearChain(along: .horizontal).count + 1
+        }()
+
+        // 1. Far-left / far-right outer workspace edges (automatically hidden if no-op)
+        let outerEdgeBand: CGFloat = 44
+        if clampedPoint.x <= outerEdgeBand,
+           !node.wouldBeNoOp(sourceLeafID: srcID, targetLeafID: nil, placement: .rootLeftPane) {
+            return .rootLeft(columnCount: resultingRootCols)
+        }
+        if clampedPoint.x >= containerSize.width - outerEdgeBand,
+           !node.wouldBeNoOp(sourceLeafID: srcID, targetLeafID: nil, placement: .rootRightPane) {
+            return .rootRight(columnCount: resultingRootCols)
+        }
+
+        // 2. Unified vertical seams between columns (single target straddling both sides of divider; no-ops suppressed)
+        let seamHalfBand: CGFloat = 28
+        var bestSeam: (seam: SplitWorkspaceLayoutGeometry.HorizontalSeam, beforeLeafID: UUID, dist: CGFloat)? = nil
+        for seam in layout.seams {
+            guard clampedPoint.y >= seam.minY && clampedPoint.y <= seam.maxY else { continue }
+            let dist = abs(clampedPoint.x - seam.x)
+            guard dist <= seamHalfBand else { continue }
+            guard let anchorID = seam.rightSubtreeLeaves.first(where: { $0 != srcID }) else { continue }
+            guard !node.wouldSeamMoveBeNoOp(sourceLeafID: srcID, beforeLeafID: anchorID, horizontalDepth: seam.horizontalDepth) else {
+                continue
+            }
+            if bestSeam == nil || dist < bestSeam!.dist {
+                bestSeam = (seam, anchorID, dist)
+            }
+        }
+        if let chosen = bestSeam {
+            return .seam(
+                x: chosen.seam.x,
+                minY: chosen.seam.minY,
+                maxY: chosen.seam.maxY,
+                beforeLeafID: chosen.beforeLeafID,
+                horizontalDepth: chosen.seam.horizontalDepth
+            )
+        }
+
+        // 3. Pane targets (Center = Swap, Top/Bottom edge = Stack Above/Below; hovering source pane returns nil).
+        //    Includes a 4pt divider-gap fallback so crossing 5pt horizontal dividers never flickers.
+        let hit = layout.leaves.first(where: { $0.rect.contains(clampedPoint) })
+            ?? layout.leaves.first(where: { $0.rect.insetBy(dx: -4, dy: -4).contains(clampedPoint) })
+        guard let hit, hit.leaf.id != srcID else {
+            return nil
+        }
+
+        let title = hit.leaf.displayTitle
+        let ny = (clampedPoint.y - hit.rect.minY) / max(1, hit.rect.height)
+        let verticalBand = min(0.24, 90 / max(1, hit.rect.height))
+
+        if ny < verticalBand,
+           !node.wouldBeNoOp(sourceLeafID: srcID, targetLeafID: hit.leaf.id, placement: .top) {
+            return .stackAbove(leafID: hit.leaf.id, title: title, rect: hit.rect)
+        }
+        if ny > (1 - verticalBand),
+           !node.wouldBeNoOp(sourceLeafID: srcID, targetLeafID: hit.leaf.id, placement: .bottom) {
+            return .stackBelow(leafID: hit.leaf.id, title: title, rect: hit.rect)
+        }
+        return .swap(leafID: hit.leaf.id, title: title, rect: hit.rect)
+    }
+}
+
+private struct FloatingPaneDragPill: View {
+    let title: String
+    let isLive: Bool
+    let palette: ThemePalette
+
+    var body: some View {
+        HStack(spacing: 6) {
+            if isLive {
+                Circle()
+                    .fill(Color.red)
+                    .frame(width: 6, height: 6)
+            } else {
+                Image(systemName: "arrow.up.and.down.and.arrow.left.and.right")
+                    .font(.system(size: 10, weight: .bold))
+                    .foregroundStyle(Color(rgb: palette.accent))
+            }
+            Text(title)
+                .font(.system(size: 12, weight: .semibold))
+                .foregroundStyle(Color(rgb: palette.primaryText))
+                .lineLimit(1)
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 6)
+        .background(Color(rgb: palette.elevatedSurface).opacity(0.96), in: Capsule())
+        .overlay(Capsule().stroke(Color(rgb: palette.accent), lineWidth: 1.25))
+        .shadow(color: Color.black.opacity(0.38), radius: 12, y: 4)
     }
 }
 
@@ -152,7 +405,8 @@ private struct SplitNodeRecursiveView: View {
     let tabID: UUID
     let totalLeaves: Int
     let isTabVisible: Bool
-    @Binding var draggedLeafID: UUID?
+    let workspaceCoordSpaceName: String
+    @ObservedObject var dragCoordinator: SplitPaneDragCoordinator
     let onRequestAddPane: (UUID, PaneAddAction) -> Void
     let onRequestChangeChannel: (UUID) -> Void
     let onRequestHistoryBrowser: (String) -> Void
@@ -167,10 +421,11 @@ private struct SplitNodeRecursiveView: View {
                     tabID: tabID,
                     totalLeaves: totalLeaves,
                     isTabVisible: isTabVisible,
+                    workspaceCoordSpaceName: workspaceCoordSpaceName,
                     engine: engine,
                     settingsStore: settingsStore,
                     channel: channel,
-                    draggedLeafID: $draggedLeafID,
+                    dragCoordinator: dragCoordinator,
                     onRequestAddPane: { action in onRequestAddPane(leaf.id, action) },
                     onRequestChangeChannel: { onRequestChangeChannel(leaf.id) },
                     onRequestHistoryBrowser: onRequestHistoryBrowser,
@@ -197,7 +452,8 @@ private struct SplitNodeRecursiveView: View {
                 tabID: tabID,
                 totalLeaves: totalLeaves,
                 isTabVisible: isTabVisible,
-                draggedLeafID: $draggedLeafID,
+                workspaceCoordSpaceName: workspaceCoordSpaceName,
+                dragCoordinator: dragCoordinator,
                 onRequestAddPane: onRequestAddPane,
                 onRequestChangeChannel: onRequestChangeChannel,
                 onRequestHistoryBrowser: onRequestHistoryBrowser,
@@ -220,7 +476,8 @@ private struct SplitBranchView: View {
     let tabID: UUID
     let totalLeaves: Int
     let isTabVisible: Bool
-    @Binding var draggedLeafID: UUID?
+    let workspaceCoordSpaceName: String
+    @ObservedObject var dragCoordinator: SplitPaneDragCoordinator
     let onRequestAddPane: (UUID, PaneAddAction) -> Void
     let onRequestChangeChannel: (UUID) -> Void
     let onRequestHistoryBrowser: (String) -> Void
@@ -282,7 +539,8 @@ private struct SplitBranchView: View {
             tabID: tabID,
             totalLeaves: totalLeaves,
             isTabVisible: isTabVisible,
-            draggedLeafID: $draggedLeafID,
+            workspaceCoordSpaceName: workspaceCoordSpaceName,
+            dragCoordinator: dragCoordinator,
             onRequestAddPane: onRequestAddPane,
             onRequestChangeChannel: onRequestChangeChannel,
             onRequestHistoryBrowser: onRequestHistoryBrowser,
@@ -312,20 +570,25 @@ private struct SplitBranchView: View {
                 engine.updateSplitRatio(tabID: tabID, branchID: branchID, ratio: finalRatio)
             }
         )
+        .frame(
+            width: axis == .horizontal ? Self.dividerThickness : nil,
+            height: axis == .vertical ? Self.dividerThickness : nil
+        )
     }
 }
 
 /// Lightweight leaf wrapper that dims the currently-dragged pane cleanly while
-/// `SplitContainerView` handles all drop targeting at the workspace level.
+/// `SplitContainerView` renders live drop targets and cursor feedback at workspace level.
 private struct DroppableSplitLeafWrapper: View {
     let leaf: SplitLeaf
     let tabID: UUID
     let totalLeaves: Int
     let isTabVisible: Bool
+    let workspaceCoordSpaceName: String
     @ObservedObject var engine: ChatEngine
     @ObservedObject var settingsStore: SettingsStore
     @ObservedObject var channel: ChannelModel
-    @Binding var draggedLeafID: UUID?
+    @ObservedObject var dragCoordinator: SplitPaneDragCoordinator
     let onRequestAddPane: (PaneAddAction) -> Void
     let onRequestChangeChannel: () -> Void
     let onRequestHistoryBrowser: (String) -> Void
@@ -334,7 +597,7 @@ private struct DroppableSplitLeafWrapper: View {
     private var palette: ThemePalette { settingsStore.activePalette }
 
     var body: some View {
-        let isDragged = (draggedLeafID == leaf.id)
+        let isDragged = (dragCoordinator.draggedLeafID == leaf.id)
         ChatSplitView(
             engine: engine,
             settingsStore: settingsStore,
@@ -345,22 +608,27 @@ private struct DroppableSplitLeafWrapper: View {
             canClose: totalLeaves > 1,
             isZoomed: engine.zoomedLeafID == leaf.id,
             isTabVisible: isTabVisible,
-            onStartDragHeader: {
-                if totalLeaves > 1 {
-                    draggedLeafID = leaf.id
-                }
+            isBeingDragged: isDragged,
+            workspaceCoordSpaceName: workspaceCoordSpaceName,
+            shouldSuppressHeaderTap: { dragCoordinator.didRecentlyFinishDrag },
+            onHeaderDragChanged: { title, isLive, location in
+                dragCoordinator.updateDrag(leafID: leaf.id, title: title, isLive: isLive, location: location)
+            },
+            onHeaderDragEnded: { location in
+                dragCoordinator.endDrag(leafID: leaf.id, location: location)
+                dragCoordinator.resetCancelFlagIfNeeded()
             },
             onRequestAddPane: onRequestAddPane,
             onRequestChangeChannel: onRequestChangeChannel,
             onRequestHistoryBrowser: onRequestHistoryBrowser,
             onOpenSettings: onOpenSettings
         )
-        .opacity(isDragged ? 0.45 : 1.0)
+        .opacity(isDragged ? 0.42 : 1.0)
         .overlay {
             if isDragged {
                 RoundedRectangle(cornerRadius: 4)
                     .strokeBorder(
-                        Color(rgb: palette.accent).opacity(0.6),
+                        Color(rgb: palette.accent).opacity(0.65),
                         style: StrokeStyle(lineWidth: 1.5, dash: [6, 4])
                     )
                     .padding(2)
@@ -374,7 +642,7 @@ private struct DroppableSplitLeafWrapper: View {
 private let equalColumnTint = Color(red: 0.14, green: 0.74, blue: 0.62)
 
 /// Deterministic workspace geometry computed directly from `SplitNode` (exact match with `SplitBranchView`).
-private struct SplitWorkspaceLayoutGeometry {
+struct SplitWorkspaceLayoutGeometry {
     struct LeafFrame {
         let leaf: SplitLeaf
         let rect: CGRect
@@ -448,7 +716,7 @@ private struct SplitWorkspaceLayoutGeometry {
     }
 }
 
-private enum WorkspaceSplitDropTarget: Equatable {
+enum WorkspaceSplitDropTarget: Equatable {
     case rootLeft(columnCount: Int)
     case rootRight(columnCount: Int)
     case seam(x: CGFloat, minY: CGFloat, maxY: CGFloat, beforeLeafID: UUID, horizontalDepth: Int)
@@ -549,7 +817,6 @@ private struct WorkspaceDropPreviewOverlay: View {
         let midY = minY + h * 0.5
         let clampedPillX = min(max(72, x), max(72, containerSize.width - 72))
 
-        // Soft glowing insertion halo centered on the divider
         LinearGradient(
             colors: [.clear, equalColumnTint.opacity(0.24), .clear],
             startPoint: .leading,
@@ -558,14 +825,12 @@ private struct WorkspaceDropPreviewOverlay: View {
         .frame(width: 44, height: max(16, h - 12))
         .position(x: x, y: midY)
 
-        // Crisp 4pt glowing vertical insertion line right on the seam
         Capsule()
             .fill(equalColumnTint)
             .shadow(color: equalColumnTint.opacity(0.65), radius: 8)
             .frame(width: 4, height: max(16, h - 16))
             .position(x: x, y: midY)
 
-        // Clean centered capsule pill right on the divider
         actionPill(symbol: "rectangle.split.3x1", label: "Move Here", tint: equalColumnTint)
             .position(x: clampedPillX, y: midY)
     }
@@ -633,186 +898,275 @@ private struct WorkspaceDropPreviewOverlay: View {
     }
 }
 
-private struct WorkspaceSplitDropDelegate: DropDelegate {
-    let node: SplitNode
-    let layout: SplitWorkspaceLayoutGeometry
-    let containerSize: CGSize
-    let tabID: UUID
-    @Binding var draggedLeafID: UUID?
-    @Binding var activeTarget: WorkspaceSplitDropTarget?
-    let engine: ChatEngine
-
-    private func computeTarget(at point: CGPoint, sourceLeafID srcID: UUID) -> WorkspaceSplitDropTarget? {
-        guard containerSize.width > 20, containerSize.height > 20 else { return nil }
-
-        let resultingRootCols: Int = {
-            guard let withoutSrc = node.removing(leafID: srcID) else { return max(2, layout.leaves.count) }
-            return withoutSrc.linearChain(along: .horizontal).count + 1
-        }()
-
-        // 1. Far-left / far-right outer workspace edges (automatically hidden if no-op)
-        let outerEdgeBand: CGFloat = 44
-        if point.x <= outerEdgeBand,
-           !node.wouldBeNoOp(sourceLeafID: srcID, targetLeafID: nil, placement: .rootLeftPane) {
-            return .rootLeft(columnCount: resultingRootCols)
-        }
-        if point.x >= containerSize.width - outerEdgeBand,
-           !node.wouldBeNoOp(sourceLeafID: srcID, targetLeafID: nil, placement: .rootRightPane) {
-            return .rootRight(columnCount: resultingRootCols)
-        }
-
-        // 2. Unified vertical seams between columns (single target straddling both sides of divider; no-ops suppressed)
-        let seamHalfBand: CGFloat = 28
-        var bestSeam: (seam: SplitWorkspaceLayoutGeometry.HorizontalSeam, beforeLeafID: UUID, dist: CGFloat)? = nil
-        for seam in layout.seams {
-            guard point.y >= seam.minY && point.y <= seam.maxY else { continue }
-            let dist = abs(point.x - seam.x)
-            guard dist <= seamHalfBand else { continue }
-            guard let anchorID = seam.rightSubtreeLeaves.first(where: { $0 != srcID }) else { continue }
-            guard !node.wouldSeamMoveBeNoOp(sourceLeafID: srcID, beforeLeafID: anchorID, horizontalDepth: seam.horizontalDepth) else {
-                continue
-            }
-            if bestSeam == nil || dist < bestSeam!.dist {
-                bestSeam = (seam, anchorID, dist)
-            }
-        }
-        if let chosen = bestSeam {
-            return .seam(
-                x: chosen.seam.x,
-                minY: chosen.seam.minY,
-                maxY: chosen.seam.maxY,
-                beforeLeafID: chosen.beforeLeafID,
-                horizontalDepth: chosen.seam.horizontalDepth
-            )
-        }
-
-        // 3. Pane targets (Center = Swap, Top/Bottom edge = Stack Above/Below; hovering source pane returns nil)
-        guard let hit = layout.leaves.first(where: { $0.rect.contains(point) }),
-              hit.leaf.id != srcID else {
-            return nil
-        }
-
-        let title = hit.leaf.displayTitle
-        let ny = (point.y - hit.rect.minY) / max(1, hit.rect.height)
-        let verticalBand = min(0.24, 90 / max(1, hit.rect.height))
-
-        if ny < verticalBand,
-           !node.wouldBeNoOp(sourceLeafID: srcID, targetLeafID: hit.leaf.id, placement: .top) {
-            return .stackAbove(leafID: hit.leaf.id, title: title, rect: hit.rect)
-        }
-        if ny > (1 - verticalBand),
-           !node.wouldBeNoOp(sourceLeafID: srcID, targetLeafID: hit.leaf.id, placement: .bottom) {
-            return .stackBelow(leafID: hit.leaf.id, title: title, rect: hit.rect)
-        }
-        return .swap(leafID: hit.leaf.id, title: title, rect: hit.rect)
-    }
-
-    func validateDrop(info: DropInfo) -> Bool {
-        draggedLeafID != nil
-    }
-
-    func dropEntered(info: DropInfo) {
-        guard let src = draggedLeafID else { return }
-        activeTarget = computeTarget(at: info.location, sourceLeafID: src)
-    }
-
-    func dropUpdated(info: DropInfo) -> DropProposal? {
-        guard let src = draggedLeafID else {
-            return DropProposal(operation: .forbidden)
-        }
-        let next = computeTarget(at: info.location, sourceLeafID: src)
-        if activeTarget != next {
-            activeTarget = next
-        }
-        return DropProposal(operation: next == nil ? .cancel : .move)
-    }
-
-    func dropExited(info: DropInfo) {
-        activeTarget = nil
-    }
-
-    func performDrop(info: DropInfo) -> Bool {
-        guard let src = draggedLeafID else {
-            activeTarget = nil
-            return false
-        }
-        let target = activeTarget ?? computeTarget(at: info.location, sourceLeafID: src)
-        activeTarget = nil
-        draggedLeafID = nil
-
-        guard let target else { return false }
-
-        withAnimation(.easeOut(duration: 0.16)) {
-            switch target {
-            case .rootLeft:
-                engine.moveSplitToRootEdge(inTab: tabID, sourceLeafID: src, placement: .rootLeftPane)
-            case .rootRight:
-                engine.moveSplitToRootEdge(inTab: tabID, sourceLeafID: src, placement: .rootRightPane)
-            case .seam(_, _, _, let beforeLeafID, let depth):
-                engine.moveSplitToHorizontalSeam(inTab: tabID, sourceLeafID: src, beforeLeafID: beforeLeafID, horizontalDepth: depth)
-            case .swap(let targetLeafID, _, _):
-                engine.rearrangeSplit(inTab: tabID, sourceLeafID: src, targetLeafID: targetLeafID, placement: .swap)
-            case .stackAbove(let targetLeafID, _, _):
-                engine.rearrangeSplit(inTab: tabID, sourceLeafID: src, targetLeafID: targetLeafID, placement: .top)
-            case .stackBelow(let targetLeafID, _, _):
-                engine.rearrangeSplit(inTab: tabID, sourceLeafID: src, targetLeafID: targetLeafID, placement: .bottom)
-            }
-        }
-        return true
-    }
-}
-
-private struct SplitDragHandle: View {
+/// Native AppKit split-pane divider view: genuinely hit-testable strictly within its 5pt bounds so
+/// AppKit's `resetCursorRects()` + `cursorUpdate(with:)` display `.resizeLeftRight` / `.resizeUpDown`
+/// with pixel-exact precision on the divider and nowhere else, with zero hidden-tab cursor leaks.
+private struct SplitDragHandle: NSViewRepresentable {
+    @Environment(\.chatterCursorTrackingEnabled) private var isCursorTrackingEnabled
     let axis: SplitAxis
     let palette: ThemePalette
     let onReset: () -> Void
     let onDragChanged: (CGFloat) -> Void
     let onDragEnded: (CGFloat) -> Void
 
-    @State private var isHovering = false
-    @State private var isDragging = false
+    func makeNSView(context: Context) -> SplitDividerNSView {
+        let view = SplitDividerNSView(axis: axis, isTrackingEnabled: isCursorTrackingEnabled)
+        update(view)
+        return view
+    }
 
-    var body: some View {
-        ZStack {
-            Color(rgb: palette.windowBackground)
-            Rectangle()
-                .fill(isHovering || isDragging ? Color(rgb: palette.accent) : Color(rgb: palette.border))
-                .frame(
-                    width: axis == .horizontal ? (isHovering || isDragging ? 2 : 1) : nil,
-                    height: axis == .vertical ? (isHovering || isDragging ? 2 : 1) : nil
-                )
-        }
-        .frame(
-            width: axis == .horizontal ? 5 : nil,
-            height: axis == .vertical ? 5 : nil
-        )
-        .contentShape(Rectangle())
-        .onHover { hovering in
-            isHovering = hovering
-        }
-        .splitResizeCursor(axis: axis)
-        .help("Drag to resize · Double-click to reset 50/50")
-        .onTapGesture(count: 2, perform: onReset)
-        .gesture(
-            DragGesture(minimumDistance: 1, coordinateSpace: .global)
-                .onChanged { value in
-                    isDragging = true
-                    let delta = axis == .horizontal ? value.translation.width : value.translation.height
-                    onDragChanged(delta)
+    func updateNSView(_ nsView: SplitDividerNSView, context: Context) {
+        update(nsView)
+    }
+
+    private func update(_ view: SplitDividerNSView) {
+        view.axis = axis
+        view.isTrackingEnabled = isCursorTrackingEnabled
+        view.backgroundColor = palette.windowBackground.nsColor
+        view.idleLineColor = palette.border.nsColor
+        view.activeLineColor = palette.accent.nsColor
+        view.onReset = onReset
+        view.onDragChanged = onDragChanged
+        view.onDragEnded = onDragEnded
+    }
+
+    final class SplitDividerNSView: NSView {
+        var axis: SplitAxis {
+            didSet {
+                if oldValue != axis {
+                    if isHovered || isDragging {
+                        PointerCursorCoordinator.shared.enterResize(self, cursor: resizeCursor)
+                    }
+                    window?.invalidateCursorRects(for: self)
+                    needsDisplay = true
                 }
-                .onEnded { value in
-                    isDragging = false
-                    let delta = axis == .horizontal ? value.translation.width : value.translation.height
-                    onDragEnded(delta)
-                }
-        )
-        .onDisappear {
-            isDragging = false
-            isHovering = false
+            }
         }
-        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didResignActiveNotification)) { _ in
+        var isTrackingEnabled: Bool {
+            didSet {
+                guard oldValue != isTrackingEnabled else { return }
+                isHidden = !isTrackingEnabled
+                if !isTrackingEnabled {
+                    teardownInteractionState()
+                    if let existing = trackingArea {
+                        removeTrackingArea(existing)
+                        trackingArea = nil
+                    }
+                } else {
+                    updateTrackingAreas()
+                }
+                window?.invalidateCursorRects(for: self)
+            }
+        }
+        var backgroundColor: NSColor = .clear { didSet { if oldValue != backgroundColor { needsDisplay = true } } }
+        var idleLineColor: NSColor = .separatorColor { didSet { if oldValue != idleLineColor { needsDisplay = true } } }
+        var activeLineColor: NSColor = .controlAccentColor { didSet { if oldValue != activeLineColor { needsDisplay = true } } }
+        var onReset: (() -> Void)?
+        var onDragChanged: ((CGFloat) -> Void)?
+        var onDragEnded: ((CGFloat) -> Void)?
+
+        private var trackingArea: NSTrackingArea?
+        private var isHovered = false
+        private var isDragging = false
+        private var dragStartScreenPoint: NSPoint?
+
+        private var resizeCursor: NSCursor {
+            axis == .horizontal ? .resizeLeftRight : .resizeUpDown
+        }
+
+        init(axis: SplitAxis, isTrackingEnabled: Bool) {
+            self.axis = axis
+            self.isTrackingEnabled = isTrackingEnabled
+            super.init(frame: .zero)
+            self.isHidden = !isTrackingEnabled
+            self.toolTip = "Drag to resize · Double-click to reset 50/50"
+        }
+
+        required init?(coder: NSCoder) {
+            self.axis = .horizontal
+            self.isTrackingEnabled = true
+            super.init(coder: coder)
+        }
+
+        override var intrinsicContentSize: NSSize {
+            axis == .horizontal
+                ? NSSize(width: 5, height: NSView.noIntrinsicMetric)
+                : NSSize(width: NSView.noIntrinsicMetric, height: 5)
+        }
+
+        override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+        override var mouseDownCanMoveWindow: Bool { false }
+
+        override func hitTest(_ point: NSPoint) -> NSView? {
+            guard isTrackingEnabled && !isHiddenOrHasHiddenAncestor else { return nil }
+            let local = convert(point, from: superview)
+            return bounds.contains(local) ? self : nil
+        }
+
+        override func viewWillMove(toWindow newWindow: NSWindow?) {
+            if newWindow == nil {
+                teardownInteractionState()
+                window?.invalidateCursorRects(for: self)
+            }
+            super.viewWillMove(toWindow: newWindow)
+        }
+
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            window?.invalidateCursorRects(for: self)
+        }
+
+        override func setFrameOrigin(_ newOrigin: NSPoint) {
+            let changed = newOrigin != frame.origin
+            super.setFrameOrigin(newOrigin)
+            if changed {
+                window?.invalidateCursorRects(for: self)
+            }
+        }
+
+        override func setFrameSize(_ newSize: NSSize) {
+            let changed = newSize != frame.size
+            super.setFrameSize(newSize)
+            if changed {
+                window?.invalidateCursorRects(for: self)
+            }
+        }
+
+        override func resetCursorRects() {
+            guard isTrackingEnabled && !isHiddenOrHasHiddenAncestor else { return }
+            addCursorRect(bounds, cursor: resizeCursor)
+        }
+
+        override func updateTrackingAreas() {
+            super.updateTrackingAreas()
+            if let existing = trackingArea {
+                removeTrackingArea(existing)
+                trackingArea = nil
+            }
+            guard isTrackingEnabled && !isHiddenOrHasHiddenAncestor else { return }
+            let area = NSTrackingArea(
+                rect: bounds,
+                options: [.mouseEnteredAndExited, .mouseMoved, .cursorUpdate, .activeInActiveApp, .inVisibleRect],
+                owner: self,
+                userInfo: nil
+            )
+            addTrackingArea(area)
+            trackingArea = area
+        }
+
+        override func cursorUpdate(with event: NSEvent) {
+            guard isTrackingEnabled && !isHiddenOrHasHiddenAncestor else { return }
+            if PointerCursorCoordinator.shared.isPaneDragging {
+                NSCursor.closedHand.set()
+                return
+            }
+            resizeCursor.set()
+        }
+
+        override func mouseEntered(with event: NSEvent) {
+            guard isTrackingEnabled && !isHiddenOrHasHiddenAncestor else { return }
+            isHovered = true
+            needsDisplay = true
+            if !PointerCursorCoordinator.shared.isPaneDragging {
+                PointerCursorCoordinator.shared.enterResize(self, cursor: resizeCursor)
+                resizeCursor.set()
+            }
+        }
+
+        override func mouseMoved(with event: NSEvent) {
+            guard isTrackingEnabled && !isHiddenOrHasHiddenAncestor else { return }
+            if !PointerCursorCoordinator.shared.isPaneDragging {
+                resizeCursor.set()
+            }
+        }
+
+        override func mouseExited(with event: NSEvent) {
+            isHovered = false
+            needsDisplay = true
+            if !isDragging {
+                PointerCursorCoordinator.shared.exitResize(self)
+            }
+        }
+
+        override func mouseDown(with event: NSEvent) {
+            guard isTrackingEnabled else { return }
+            if event.clickCount == 2 {
+                dragStartScreenPoint = nil
+                isDragging = false
+                needsDisplay = true
+                onReset?()
+                return
+            }
+            isDragging = true
+            dragStartScreenPoint = NSEvent.mouseLocation
+            PointerCursorCoordinator.shared.enterResize(self, cursor: resizeCursor)
+            resizeCursor.set()
+            needsDisplay = true
+        }
+
+        override func mouseDragged(with event: NSEvent) {
+            guard isDragging, let start = dragStartScreenPoint else { return }
+            resizeCursor.set()
+            let current = NSEvent.mouseLocation
+            let delta: CGFloat = axis == .horizontal
+                ? (current.x - start.x)
+                : (start.y - current.y)
+            onDragChanged?(delta)
+        }
+
+        override func mouseUp(with event: NSEvent) {
+            guard isDragging else { return }
+            let delta: CGFloat
+            if let start = dragStartScreenPoint {
+                let current = NSEvent.mouseLocation
+                delta = axis == .horizontal ? (current.x - start.x) : (start.y - current.y)
+            } else {
+                delta = 0
+            }
             isDragging = false
-            isHovering = false
+            dragStartScreenPoint = nil
+
+            let localPt = convert(event.locationInWindow, from: nil)
+            let stillInside = bounds.contains(localPt)
+            isHovered = stillInside
+            needsDisplay = true
+
+            if !stillInside {
+                PointerCursorCoordinator.shared.exitResize(self)
+            }
+            PointerCursorCoordinator.shared.applyCurrentCursor()
+            onDragEnded?(delta)
+        }
+
+        override func draw(_ dirtyRect: NSRect) {
+            backgroundColor.setFill()
+            bounds.fill()
+
+            let isActive = isHovered || isDragging
+            let thickness: CGFloat = isActive ? 2.0 : 1.0
+            let lineColor = isActive ? activeLineColor : idleLineColor
+            lineColor.setFill()
+
+            let lineRect: NSRect
+            if axis == .horizontal {
+                let x = floor((bounds.width - thickness) * 0.5)
+                lineRect = NSRect(x: x, y: 0, width: thickness, height: bounds.height)
+            } else {
+                let y = floor((bounds.height - thickness) * 0.5)
+                lineRect = NSRect(x: 0, y: y, width: bounds.width, height: thickness)
+            }
+            lineRect.fill()
+        }
+
+        private func teardownInteractionState() {
+            let wasActive = isHovered || isDragging
+            isHovered = false
+            isDragging = false
+            dragStartScreenPoint = nil
+            if wasActive {
+                PointerCursorCoordinator.shared.exitResize(self)
+                needsDisplay = true
+            }
         }
     }
 }

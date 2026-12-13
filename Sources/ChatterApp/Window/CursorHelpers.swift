@@ -26,13 +26,14 @@ public final class PointerCursorCoordinator {
 
     private let activeArrowViews = NSHashTable<NSView>.weakObjects()
     private let activeResizeCursors = NSMapTable<NSView, NSCursor>.weakToStrongObjects()
+    public var isPaneDragging: Bool = false
 
     private init() {}
 
     /// True whenever the pointer is over a registered chrome control or split divider,
-    /// telling underlying `NSTextView`s NOT to overwrite the cursor with `.iBeam`.
+    /// or actively dragging a split pane header — telling underlying `NSTextView`s NOT to overwrite the cursor with `.iBeam`.
     public var hasActiveOverride: Bool {
-        currentLiveResizeCursor != nil || hasLiveArrow
+        isPaneDragging || currentLiveResizeCursor != nil || hasLiveArrow
     }
 
     private func isViewLiveUnderPointer(_ view: NSView, allowDuringDrag: Bool) -> Bool {
@@ -47,7 +48,7 @@ public final class PointerCursorCoordinator {
             return true
         }
         let pt = view.convert(window.mouseLocationOutsideOfEventStream, from: nil)
-        return view.bounds.insetBy(dx: -1.5, dy: -1.5).contains(pt)
+        return view.bounds.contains(pt)
     }
 
     private var currentLiveResizeCursor: NSCursor? {
@@ -104,7 +105,9 @@ public final class PointerCursorCoordinator {
     }
 
     public func applyCurrentCursor() {
-        if let resizeCursor = currentLiveResizeCursor {
+        if isPaneDragging {
+            NSCursor.closedHand.set()
+        } else if let resizeCursor = currentLiveResizeCursor {
             resizeCursor.set()
         } else if hasLiveArrow {
             NSCursor.arrow.set()
