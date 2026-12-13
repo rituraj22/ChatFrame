@@ -170,6 +170,8 @@ public struct TabBarView: View {
                             tab: tab,
                             isActive: engine.activeTab?.id == tab.id,
                             isBeingDragged: isDragged && !(dragState?.isPulledAway ?? false),
+                            layoutOriginX: baseX,
+                            layoutWidth: tabW,
                             engine: engine,
                             palette: palette,
                             onSelect: { engine.selectTab(id: tab.id) },
@@ -430,6 +432,8 @@ private struct TabItemView: View {
     let tab: WorkspaceTab
     let isActive: Bool
     let isBeingDragged: Bool
+    let layoutOriginX: CGFloat
+    let layoutWidth: CGFloat
     @ObservedObject var engine: ChatEngine
     let palette: ThemePalette
     let onSelect: () -> Void
@@ -479,6 +483,8 @@ private struct TabItemView: View {
             TabPointerSurface(
                 isActive: isActive,
                 isPinned: tab.isPinned,
+                layoutOriginX: layoutOriginX,
+                layoutWidth: layoutWidth,
                 tooltip: tab.displayTitle,
                 closeButtonExcludedWidth: showClose ? 25 : 0,
                 onSelect: onSelect,
@@ -486,6 +492,9 @@ private struct TabItemView: View {
                 onHoverChanged: { hovering in
                     withAnimation(.easeOut(duration: 0.1)) {
                         isHovered = hovering
+                        if !hovering {
+                            isCloseHovered = false
+                        }
                     }
                 },
                 onDragChanged: onSlideChanged,
@@ -557,6 +566,11 @@ private struct TabItemView: View {
                 )
         )
         .clipped()
+        .onChange(of: showClose) { _, visible in
+            if !visible && isCloseHovered {
+                isCloseHovered = false
+            }
+        }
         .popover(isPresented: $isRenaming, arrowEdge: .bottom) {
             TabRenamePopoverView(
                 draftTitle: $draftTitle,
@@ -697,6 +711,8 @@ private struct UnreadPillView: View {
 private struct TabPointerSurface: NSViewRepresentable {
     let isActive: Bool
     let isPinned: Bool
+    let layoutOriginX: CGFloat
+    let layoutWidth: CGFloat
     let tooltip: String
     let closeButtonExcludedWidth: CGFloat
     let onSelect: () -> Void
@@ -717,7 +733,18 @@ private struct TabPointerSurface: NSViewRepresentable {
     }
 
     func updateNSView(_ nsView: PointerNSView, context: Context) {
+        let slotMoved = abs(nsView.lastLayoutOriginX - layoutOriginX) > 0.5
+            || abs(nsView.lastLayoutWidth - layoutWidth) > 0.5
+        nsView.lastLayoutOriginX = layoutOriginX
+        nsView.lastLayoutWidth = layoutWidth
         updateCallbacks(on: nsView)
+        if slotMoved {
+            // Re-register NSTrackingArea after SwiftUI applies the updated .offset/.frame layout pass
+            // so reordered, shifted, or newly resized tabs never retain stale hover rects.
+            DispatchQueue.main.async { [weak nsView] in
+                nsView?.rebuildTrackingAreaAndSyncHover()
+            }
+        }
     }
 
     private func updateCallbacks(on view: PointerNSView) {
@@ -740,6 +767,8 @@ private struct TabPointerSurface: NSViewRepresentable {
     final class PointerNSView: NSControl {
         var isTabActive: Bool = false
         var isTabPinned: Bool = false
+        var lastLayoutOriginX: CGFloat = -.greatestFiniteMagnitude
+        var lastLayoutWidth: CGFloat = -1
         var closeButtonExcludedWidth: CGFloat = 0
         var onSelect: (() -> Void)?
         var onDoubleClick: (() -> Void)?
@@ -753,8 +782,7 @@ private struct TabPointerSurface: NSViewRepresentable {
         var onMenuClose: (() -> Void)?
 
         private var trackingArea: NSTrackingArea?
-        private var mouseDownWindowPoint: NSPoint?
-        private var didStartSlide: Bool = false
+        private var isPointerInside: Bool = false
 
         override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
         override var mouseDownCanMoveWindow: Bool { false }
@@ -773,26 +801,69 @@ private struct TabPointerSurface: NSViewRepresentable {
             addCursorRect(bounds, cursor: .arrow)
         }
 
+        override func viewWillMove(toWindow newWindow: NSWindow?) {
+            if newWindow == nil {
+                setPointerInside(false)
+            }
+            super.viewWillMove(toWindow: newWindow)
+        }
+
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            rebuildTrackingAreaAndSyncHover()
+        }
+
         override func updateTrackingAreas() {
             super.updateTrackingAreas()
-            if let existing = trackingArea { removeTrackingArea(existing) }
+            rebuildTrackingAreaAndSyncHover()
+        }
+
+        func rebuildTrackingAreaAndSyncHover() {
+            if let existing = trackingArea {
+                removeTrackingArea(existing)
+                trackingArea = nil
+            }
+            guard !bounds.isEmpty else {
+                setPointerInside(false)
+                return
+            }
             let area = NSTrackingArea(
                 rect: bounds,
-                options: [.mouseEnteredAndExited, .activeInKeyWindow, .inVisibleRect],
+                options: [.mouseEnteredAndExited, .mouseMoved, .activeInActiveApp, .inVisibleRect],
                 owner: self,
                 userInfo: nil
             )
             addTrackingArea(area)
             trackingArea = area
+            syncHoverState()
+        }
+
+        private func setPointerInside(_ inside: Bool) {
+            guard isPointerInside != inside else { return }
+            isPointerInside = inside
+            onHoverChanged?(inside)
+        }
+
+        private func syncHoverState() {
+            guard let window, !isHiddenOrHasHiddenAncestor, !bounds.isEmpty else {
+                setPointerInside(false)
+                return
+            }
+            let localPt = convert(window.mouseLocationOutsideOfEventStream, from: nil)
+            setPointerInside(bounds.contains(localPt))
         }
 
         override func mouseEntered(with event: NSEvent) {
             PointerCursorCoordinator.shared.applyCurrentCursor()
-            onHoverChanged?(true)
+            setPointerInside(true)
+        }
+
+        override func mouseMoved(with event: NSEvent) {
+            syncHoverState()
         }
 
         override func mouseExited(with event: NSEvent) {
-            onHoverChanged?(false)
+            setPointerInside(false)
         }
 
         override func menu(for event: NSEvent) -> NSMenu? {
@@ -832,19 +903,14 @@ private struct TabPointerSurface: NSViewRepresentable {
         @objc private func handleMenuClose() { onMenuClose?() }
 
         override func mouseDown(with event: NSEvent) {
-            // ⌘+drag escape hatch: delegate directly to native macOS window dragging
+            // ⌘+drag escape hatch: move the window directly with 0ms latency
             if event.modifierFlags.contains(.command), let window {
-                mouseDownWindowPoint = nil
-                didStartSlide = false
-                window.performDrag(with: event)
+                WindowDragCoordinator.trackDirectWindowDrag(window: window)
                 return
             }
 
-            didStartSlide = false
-
             // Double-click on an active tab opens rename popover
             if isTabActive && event.clickCount >= 2 {
-                mouseDownWindowPoint = nil
                 onDoubleClick?()
                 return
             }
@@ -854,38 +920,109 @@ private struct TabPointerSurface: NSViewRepresentable {
                 onSelect?()
             }
 
-            mouseDownWindowPoint = event.locationInWindow
-        }
+            // Track tab drags synchronously in screen coordinates so AppKit never intercepts
+            // leftMouseDragged as a titlebar drag and SwiftUI re-renders never drop the drag.
+            guard let window else { return }
+            let startMouse = NSEvent.mouseLocation
+            var sliding = false
 
-        override func mouseDragged(with event: NSEvent) {
-            guard let start = mouseDownWindowPoint else { return }
-            let current = event.locationInWindow
-            let dx = current.x - start.x
-            // AppKit window Y increases upward; invert so pulling downward is positive
-            let dy = start.y - current.y
+            window.trackEvents(
+                matching: [.leftMouseDragged, .leftMouseUp],
+                timeout: .greatestFiniteMagnitude,
+                mode: .eventTracking
+            ) { trackEvent, stop in
+                guard let trackEvent else {
+                    stop.pointee = true
+                    return
+                }
+                if trackEvent.type == .leftMouseUp {
+                    stop.pointee = true
+                    return
+                }
 
-            if !didStartSlide {
-                guard abs(dx) >= 5 else { return }
-                didStartSlide = true
+                let current = NSEvent.mouseLocation
+                let dx = current.x - startMouse.x
+                // Screen Y increases upward; invert so pulling downward is positive
+                let dy = startMouse.y - current.y
+
+                if !sliding {
+                    guard abs(dx) >= 5 else { return }
+                    sliding = true
+                }
+                self.onDragChanged?(dx, dy)
             }
-            onDragChanged?(dx, dy)
-        }
 
-        override func mouseUp(with event: NSEvent) {
-            let wasSliding = didStartSlide
-            mouseDownWindowPoint = nil
-            didStartSlide = false
-            if wasSliding {
+            if sliding {
                 onDragEnded?()
             }
+            syncHoverState()
         }
     }
 }
 
-/// Coordinates instant double-click maximize / restore on the custom titlebar.
+/// Coordinates direct 0ms synchronous window dragging and instant double-click maximize / restore
+/// on the custom titlebar while keeping `NSWindow.isMovable = true` for native macOS Spaces.
 @MainActor
 enum WindowDragCoordinator {
     private static var preZoomFrames: [Int: NSRect] = [:]
+
+    /// Synchronously tracks a window drag from the current mouse-down until `.leftMouseUp`
+    /// using global `NSEvent.mouseLocation` + `window.setFrameOrigin(_:)`.
+    /// Avoids async SkyLight `performDrag(with:)` 250ms handoff lag and dropped drags on custom titlebars.
+    static func trackDirectWindowDrag(window: NSWindow) {
+        guard !window.styleMask.contains(.fullScreen) else { return }
+
+        let startMouse = NSEvent.mouseLocation
+        let startOrigin = window.frame.origin
+        let windowSize = window.frame.size
+        var didCrossThreshold = false
+
+        window.trackEvents(
+            matching: [.leftMouseDragged, .leftMouseUp],
+            timeout: .greatestFiniteMagnitude,
+            mode: .eventTracking
+        ) { event, stop in
+            guard let event else {
+                stop.pointee = true
+                return
+            }
+            if event.type == .leftMouseUp {
+                stop.pointee = true
+                return
+            }
+
+            let currentMouse = NSEvent.mouseLocation
+            let dx = currentMouse.x - startMouse.x
+            let dy = currentMouse.y - startMouse.y
+            if !didCrossThreshold {
+                guard hypot(dx, dy) >= 2.5 else { return }
+                didCrossThreshold = true
+            }
+
+            let candidate = NSPoint(x: startOrigin.x + dx, y: startOrigin.y + dy)
+            let clamped = constrainedOrigin(candidate, windowSize: windowSize, cursor: currentMouse)
+            window.setFrameOrigin(clamped)
+        }
+    }
+
+    /// Prevents dragging the titlebar behind the macOS menu bar on displays that have no
+    /// other monitor stacked above them, while allowing seamless multi-monitor dragging.
+    private static func constrainedOrigin(_ candidate: NSPoint, windowSize: NSSize, cursor: NSPoint) -> NSPoint {
+        guard let screen = NSScreen.screens.first(where: { $0.frame.contains(cursor) }) else {
+            return candidate
+        }
+        let hasScreenAbove = NSScreen.screens.contains { other in
+            other != screen &&
+            other.frame.minY >= screen.frame.maxY - 2 &&
+            other.frame.maxX > candidate.x &&
+            other.frame.minX < candidate.x + windowSize.width
+        }
+        if hasScreenAbove {
+            return candidate
+        }
+        let maxOriginY = screen.visibleFrame.maxY - windowSize.height
+        return NSPoint(x: candidate.x, y: min(candidate.y, maxOriginY))
+    }
 
     /// Instant single-frame maximize / restore (zero 15-frame AppKit zoom CoreText reflow crawl).
     static func toggleInstantMaximize(window: NSWindow) {
@@ -970,7 +1107,7 @@ struct WindowDragArea: NSViewRepresentable {
                 }
                 return
             }
-            window.performDrag(with: event)
+            WindowDragCoordinator.trackDirectWindowDrag(window: window)
         }
     }
 }

@@ -429,7 +429,29 @@ private final class TrafficLightAligner {
                 btn.frame = f
             }
         }
+
+        // Prevent NSTitlebarContainerView (top ~28-32pt) from registering a WindowServer drag region
+        // over our custom titlebar while keeping window.isMovable = true for Spaces & Mission Control.
+        // All clicks/drags pass through (hitTest -> nil) to traffic lights, tabs, or WindowDragArea.
+        let dragHost = superview.superview ?? superview
+        let shieldFrame = dragHost.bounds
+        if let existing = dragHost.subviews.first(where: { $0 is TitlebarDragShieldView }) {
+            if existing.frame != shieldFrame {
+                existing.frame = shieldFrame
+            }
+        } else {
+            let shield = TitlebarDragShieldView(frame: shieldFrame)
+            shield.autoresizingMask = [.width, .height]
+            dragHost.addSubview(shield)
+        }
     }
+}
+
+/// Transparent pass-through view placed inside `NSTitlebarContainerView` over the titlebar
+/// so AppKit / WindowServer does not hijack tab drags as window moves when `window.isMovable == true`.
+private final class TitlebarDragShieldView: NSView {
+    override var mouseDownCanMoveWindow: Bool { false }
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
 }
 
 final class ChatterAppDelegate: NSObject, NSApplicationDelegate {
