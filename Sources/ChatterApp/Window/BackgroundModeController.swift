@@ -109,14 +109,61 @@ public final class BackgroundModeController: NSObject, NSMenuDelegate, NSWindowD
 
     // MARK: - Menu Bar Status Item
 
+    private static func makeMenuBarIcon() -> NSImage {
+        let size = NSSize(width: 18, height: 18)
+        let image = NSImage(size: size, flipped: false) { _ in
+            guard let cg = NSGraphicsContext.current?.cgContext else { return false }
+            cg.saveGState()
+            cg.beginTransparencyLayer(auxiliaryInfo: nil)
+
+            // Left primary chat-bubble pane (inspired by the Clean Bento AppIcon)
+            let bubble = NSBezierPath()
+            let x0: CGFloat = 1.5, x1: CGFloat = 9.5
+            let y0: CGFloat = 3.2, y1: CGFloat = 15.2
+            let r: CGFloat = 2.2
+            bubble.move(to: NSPoint(x: x0 + r, y: y1))
+            bubble.line(to: NSPoint(x: x1 - r, y: y1))
+            bubble.appendArc(withCenter: NSPoint(x: x1 - r, y: y1 - r), radius: r, startAngle: 90, endAngle: 0, clockwise: true)
+            bubble.line(to: NSPoint(x: x1, y: y0 + r))
+            bubble.appendArc(withCenter: NSPoint(x: x1 - r, y: y0 + r), radius: r, startAngle: 0, endAngle: -90, clockwise: true)
+            bubble.line(to: NSPoint(x: 4.5, y: y0))
+            bubble.curve(to: NSPoint(x: 1.8, y: 1.7), controlPoint1: NSPoint(x: 3.4, y: 2.3), controlPoint2: NSPoint(x: 2.4, y: 1.8))
+            bubble.curve(to: NSPoint(x: 2.4, y: 4.2), controlPoint1: NSPoint(x: 1.5, y: 1.8), controlPoint2: NSPoint(x: 2.3, y: 3.0))
+            bubble.curve(to: NSPoint(x: x0, y: 5.5), controlPoint1: NSPoint(x: 1.8, y: 4.6), controlPoint2: NSPoint(x: x0, y: 5.0))
+            bubble.line(to: NSPoint(x: x0, y: y1 - r))
+            bubble.appendArc(withCenter: NSPoint(x: x0 + r, y: y1 - r), radius: r, startAngle: 180, endAngle: 90, clockwise: true)
+            bubble.close()
+
+            NSColor.black.setFill()
+            bubble.fill()
+
+            // Two crisp punched-out chat bars inside the primary pane
+            cg.setBlendMode(.clear)
+            NSBezierPath(roundedRect: NSRect(x: 3.1, y: 10.2, width: 4.8, height: 1.4), xRadius: 0.7, yRadius: 0.7).fill()
+            NSBezierPath(roundedRect: NSRect(x: 3.1, y: 7.5, width: 3.4, height: 1.4), xRadius: 0.7, yRadius: 0.7).fill()
+
+            // Right stacked split panes with subtle hierarchical alpha for macOS menu bar clarity
+            cg.setBlendMode(.normal)
+            NSColor.black.withAlphaComponent(0.78).setFill()
+            NSBezierPath(roundedRect: NSRect(x: 11.0, y: 9.9, width: 5.5, height: 5.3), xRadius: 1.7, yRadius: 1.7).fill()
+            NSColor.black.withAlphaComponent(0.58).setFill()
+            NSBezierPath(roundedRect: NSRect(x: 11.0, y: 3.2, width: 5.5, height: 5.3), xRadius: 1.7, yRadius: 1.7).fill()
+
+            cg.endTransparencyLayer()
+            cg.restoreGState()
+            return true
+        }
+        image.isTemplate = true
+        image.accessibilityDescription = "ChatFrame Background Logger"
+        return image
+    }
+
     private func syncStatusItem(enabled: Bool) {
         if enabled {
             if statusItem == nil {
                 let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
                 if let btn = item.button {
-                    let img = NSImage(systemSymbolName: "bolt.horizontal.circle.fill", accessibilityDescription: "ChatFrame Background Logger")
-                    img?.isTemplate = true
-                    btn.image = img
+                    btn.image = Self.makeMenuBarIcon()
                     btn.toolTip = "ChatFrame · Background Chat Logger"
                 }
                 let menu = NSMenu()
