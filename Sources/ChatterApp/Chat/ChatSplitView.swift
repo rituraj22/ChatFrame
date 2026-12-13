@@ -41,7 +41,6 @@ public struct ChatSplitView: View {
     @State private var isHeaderHovered = false
     @State private var isChannelTitleHovered = false
     @State private var isStreamTitleHovered = false
-    @State private var showPulsePopover = false
     @State private var showStreamInfoPopover = false
     @State private var isFeedPaused = false
     @State private var pausedMissedCount = 0
@@ -314,7 +313,6 @@ public struct ChatSplitView: View {
                 InstantTooltipHUD.shared.hide()
                 showCatchUpPopover = false
                 showStreamInfoPopover = false
-                showPulsePopover = false
             }
         }
         .background(Color(rgb: palette.chatBackground))
@@ -420,9 +418,7 @@ public struct ChatSplitView: View {
             && !channel.streamInfo.title.isEmpty
             && !settingsStore.settings.showStreamInfoSubbar
             && w >= 270
-        let showHype = settingsStore.settings.showHypePulse
-            && (channel.pulse.isHypeSpike || channel.pulse.activeCombo != nil)
-            && w >= 240
+        let allowHypeBadge = settingsStore.settings.showHypePulse && w >= 240
 
         HStack(spacing: isUltraTight ? 4 : 6) {
             // Left + middle draggable region: grab streamer name, live title, or blank header space to rearrange panes.
@@ -448,8 +444,16 @@ public struct ChatSplitView: View {
             }
             .simultaneousGesture(headerDragGesture(displayChannelName: displayChannelName))
 
-            if showHype {
-                hypePulseButton
+            if allowHypeBadge {
+                SplitHypePulseBadgeView(
+                    pulseStore: channel.pulseStore,
+                    channelID: channel.id,
+                    canInsert: leaf.kind != .mentions,
+                    isTabVisible: isTabVisible,
+                    palette: palette,
+                    onRefreshPulse: { channel.refreshPulse(force: true) },
+                    onInsertEmote: { code in appendToDraft(code) }
+                )
             }
 
             if channel.isSyncingHistory && !isUltraTight {
@@ -615,42 +619,6 @@ public struct ChatSplitView: View {
         .popover(isPresented: $showStreamInfoPopover, arrowEdge: .bottom) {
             streamInfoPopoverView
         }
-    }
-
-    private var hypePulseButton: some View {
-        Button {
-            showPulsePopover.toggle()
-        } label: {
-            HStack(spacing: 5) {
-                if channel.pulse.isHypeSpike {
-                    HypeSparklineView(bins: channel.pulse.velocityBins, color: Color(rgb: palette.accent))
-                        .frame(width: 24, height: 11)
-                    Text(String(format: "%.0f/s", channel.pulse.currentRatePerSec))
-                        .font(.system(size: 9.5, weight: .bold, design: .monospaced))
-                        .foregroundStyle(Color(rgb: palette.accent))
-                }
-                if let combo = channel.pulse.activeCombo {
-                    Text("\(combo.count)× \(combo.code)")
-                        .font(.system(size: 9.5, weight: .bold))
-                        .foregroundStyle(Color.orange)
-                        .lineLimit(1)
-                } else if let top = channel.pulse.topTrendingEmotes.first {
-                    Text(top.code)
-                        .font(.system(size: 9.5, weight: .semibold))
-                        .foregroundStyle(Color(rgb: palette.secondaryText))
-                        .lineLimit(1)
-                }
-            }
-            .padding(.horizontal, 7)
-            .padding(.vertical, 2)
-            .background(Color(rgb: palette.accent).opacity(0.14), in: Capsule())
-        }
-        .buttonStyle(.chatterInteractive)
-        .fixedSize()
-        .popover(isPresented: $showPulsePopover, arrowEdge: .bottom) {
-            pulseTrendingPopover
-        }
-        .transition(.opacity.combined(with: .scale(scale: 0.92)))
     }
 
     @ViewBuilder
@@ -1003,59 +971,6 @@ public struct ChatSplitView: View {
         .background(Color(rgb: palette.surfaceBackground))
     }
 
-    private var pulseTrendingPopover: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            HStack {
-                Label("Chat Pulse · \(channel.id)", systemImage: "waveform.path.ecg")
-                    .font(.system(size: 12, weight: .bold))
-                    .foregroundStyle(Color(rgb: palette.primaryText))
-                Spacer()
-                Text(String(format: "%.1f msg/s", channel.pulse.currentRatePerSec))
-                    .font(.system(size: 11, weight: .semibold, design: .monospaced))
-                    .foregroundStyle(Color(rgb: palette.accent))
-            }
-
-            HypeSparklineView(bins: channel.pulse.velocityBins, color: Color(rgb: palette.accent))
-                .frame(height: 28)
-                .padding(.vertical, 2)
-
-            if !channel.pulse.topTrendingEmotes.isEmpty {
-                Text("TRENDING EMOTES (15s)")
-                    .font(.system(size: 9.5, weight: .bold))
-                    .foregroundStyle(Color(rgb: palette.timestampText))
-
-                ScrollView(.horizontal, showsIndicators: false) {
-                    HStack(spacing: 6) {
-                        ForEach(channel.pulse.topTrendingEmotes, id: \.code) { item in
-                            Button {
-                                if leaf.kind != .mentions {
-                                    appendToDraft(item.code)
-                                }
-                                showPulsePopover = false
-                            } label: {
-                                HStack(spacing: 4) {
-                                    Text(item.code)
-                                        .font(.system(size: 11, weight: .semibold))
-                                    Text("\(item.count)")
-                                        .font(.system(size: 10, design: .monospaced))
-                                        .foregroundStyle(Color(rgb: palette.accent))
-                                }
-                                .padding(.horizontal, 8)
-                                .padding(.vertical, 4)
-                                .background(Color(rgb: palette.elevatedSurface), in: Capsule())
-                                .foregroundStyle(Color(rgb: palette.primaryText))
-                            }
-                            .buttonStyle(.chatterInteractive)
-                        }
-                    }
-                }
-            }
-        }
-        .padding(12)
-        .frame(width: 260)
-        .background(Color(rgb: palette.surfaceBackground))
-    }
-
     private var catchUpDigestPopover: some View {
         let digest = cachedCatchUpDigest ?? channel.catchUpDigest(forLast: max(pausedMissedCount, 1))
         return VStack(alignment: .leading, spacing: 10) {
@@ -1259,5 +1174,123 @@ private struct SplitHeaderHoverContainer<Content: View>: View {
                 withAnimation(.easeOut(duration: 0.1)) { isHovered = hovering }
             }
             .arrowCursor()
+    }
+}
+
+/// Isolated leaf view for the 1Hz Hype/Combo header badge and popover.
+/// Observing `ChannelPulseStore` here prevents 1Hz velocity ticks from rebuilding `ChatSplitView.body`.
+private struct SplitHypePulseBadgeView: View {
+    @ObservedObject var pulseStore: ChannelPulseStore
+    let channelID: String
+    let canInsert: Bool
+    let isTabVisible: Bool
+    let palette: ThemePalette
+    let onRefreshPulse: () -> Void
+    let onInsertEmote: (String) -> Void
+
+    @State private var showPulsePopover = false
+
+    private var pulse: ChannelPulseSnapshot { pulseStore.snapshot }
+
+    var body: some View {
+        if pulse.isHypeSpike || pulse.activeCombo != nil || showPulsePopover {
+            Button {
+                showPulsePopover.toggle()
+            } label: {
+                HStack(spacing: 5) {
+                    if pulse.isHypeSpike {
+                        HypeSparklineView(bins: pulse.velocityBins, color: Color(rgb: palette.accent))
+                            .frame(width: 24, height: 11)
+                        Text(String(format: "%.0f/s", pulse.currentRatePerSec))
+                            .font(.system(size: 9.5, weight: .bold, design: .monospaced))
+                            .foregroundStyle(Color(rgb: palette.accent))
+                    }
+                    if let combo = pulse.activeCombo {
+                        Text("\(combo.count)× \(combo.code)")
+                            .font(.system(size: 9.5, weight: .bold))
+                            .foregroundStyle(Color.orange)
+                            .lineLimit(1)
+                    } else if let top = pulse.topTrendingEmotes.first {
+                        Text(top.code)
+                            .font(.system(size: 9.5, weight: .semibold))
+                            .foregroundStyle(Color(rgb: palette.secondaryText))
+                            .lineLimit(1)
+                    }
+                }
+                .padding(.horizontal, 7)
+                .padding(.vertical, 2)
+                .background(Color(rgb: palette.accent).opacity(0.14), in: Capsule())
+            }
+            .buttonStyle(.chatterInteractive)
+            .fixedSize()
+            .onChange(of: showPulsePopover) { _, open in
+                pulseStore.isPopoverOpen = open
+                if open {
+                    onRefreshPulse()
+                }
+            }
+            .onChange(of: isTabVisible) { _, visible in
+                if !visible {
+                    showPulsePopover = false
+                    pulseStore.isPopoverOpen = false
+                }
+            }
+            .onDisappear {
+                pulseStore.isPopoverOpen = false
+            }
+            .popover(isPresented: $showPulsePopover, arrowEdge: .bottom) {
+                VStack(alignment: .leading, spacing: 8) {
+                    HStack {
+                        Label("Chat Pulse · \(channelID)", systemImage: "waveform.path.ecg")
+                            .font(.system(size: 12, weight: .bold))
+                            .foregroundStyle(Color(rgb: palette.primaryText))
+                        Spacer()
+                        Text(String(format: "%.1f msg/s", pulse.currentRatePerSec))
+                            .font(.system(size: 11, weight: .semibold, design: .monospaced))
+                            .foregroundStyle(Color(rgb: palette.accent))
+                    }
+
+                    HypeSparklineView(bins: pulse.velocityBins, color: Color(rgb: palette.accent))
+                        .frame(height: 28)
+                        .padding(.vertical, 2)
+
+                    if !pulse.topTrendingEmotes.isEmpty {
+                        Text("TRENDING EMOTES (15s)")
+                            .font(.system(size: 9.5, weight: .bold))
+                            .foregroundStyle(Color(rgb: palette.timestampText))
+
+                        ScrollView(.horizontal, showsIndicators: false) {
+                            HStack(spacing: 6) {
+                                ForEach(pulse.topTrendingEmotes, id: \.code) { item in
+                                    Button {
+                                        if canInsert {
+                                            onInsertEmote(item.code)
+                                        }
+                                        showPulsePopover = false
+                                    } label: {
+                                        HStack(spacing: 4) {
+                                            Text(item.code)
+                                                .font(.system(size: 11, weight: .semibold))
+                                            Text("\(item.count)")
+                                                .font(.system(size: 10, design: .monospaced))
+                                                .foregroundStyle(Color(rgb: palette.accent))
+                                        }
+                                        .padding(.horizontal, 8)
+                                        .padding(.vertical, 4)
+                                        .background(Color(rgb: palette.elevatedSurface), in: Capsule())
+                                        .foregroundStyle(Color(rgb: palette.primaryText))
+                                    }
+                                    .buttonStyle(.chatterInteractive)
+                                }
+                            }
+                        }
+                    }
+                }
+                .padding(12)
+                .frame(width: 260)
+                .background(Color(rgb: palette.surfaceBackground))
+            }
+            .transition(.opacity.combined(with: .scale(scale: 0.92)))
+        }
     }
 }

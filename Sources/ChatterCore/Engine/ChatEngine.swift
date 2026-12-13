@@ -12,6 +12,14 @@ public final class EngineMetrics: ObservableObject {
     public init() {}
 }
 
+/// Isolated 1Hz chat pulse store so Hype/Combo badge updates never rebuild `ChatSplitView.body`.
+@MainActor
+public final class ChannelPulseStore: ObservableObject {
+    @Published public var snapshot: ChannelPulseSnapshot = .quiet
+    public var isPopoverOpen: Bool = false
+    public init() {}
+}
+
 /// Describes the exact delta from the latest ChannelModel mutation for O(delta) incremental NSTableView updates.
 public struct ChannelUpdateDelta: Sendable, Equatable {
     public let revision: UInt64
@@ -41,7 +49,9 @@ public final class ChannelModel: ObservableObject, Identifiable {
     @Published public var mentionCount: Int = 0
     @Published public var isJoined: Bool = false
     @Published public var isSyncingHistory: Bool = false
-    @Published public private(set) var pulse: ChannelPulseSnapshot = .quiet
+    /// Isolated 1Hz pulse state (observed strictly by the header pulse badge, never `ChatSplitView`).
+    public let pulseStore = ChannelPulseStore()
+    public var pulse: ChannelPulseSnapshot { pulseStore.snapshot }
 
     private let pulseTracker = ChannelPulseTracker()
 
@@ -291,16 +301,26 @@ public final class ChannelModel: ObservableObject, Identifiable {
         userMessageHistory[username.lowercased()] ?? []
     }
 
-    /// Computes a fast 1Hz pulse update (only publishes when pulse visually changed).
-    public func refreshPulse() {
+    /// Computes a fast 1Hz pulse update into `pulseStore` (never publishing on `ChannelModel.objectWillChange`).
+    public func refreshPulse(force: Bool = false) {
         let next = pulseTracker.snapshot()
-        if next.isHypeSpike != pulse.isHypeSpike
-            || next.activeCombo != pulse.activeCombo
-            || next.topTrendingEmotes.count != pulse.topTrendingEmotes.count
-            || !zip(next.topTrendingEmotes, pulse.topTrendingEmotes).allSatisfy({ $0.code == $1.code && $0.count == $1.count })
-            || abs(next.currentRatePerSec - pulse.currentRatePerSec) >= 0.5
-            || next.velocityBins != pulse.velocityBins {
-            pulse = next
+        let current = pulseStore.snapshot
+        let nextVisible = next.isHypeSpike || next.activeCombo != nil
+        let currentVisible = current.isHypeSpike || current.activeCombo != nil
+
+        // When the pulse pill & popover are both hidden and chat stays quiet, skip publishing completely.
+        if !force && !pulseStore.isPopoverOpen && !nextVisible && !currentVisible {
+            return
+        }
+
+        if force
+            || next.isHypeSpike != current.isHypeSpike
+            || next.activeCombo != current.activeCombo
+            || next.topTrendingEmotes.count != current.topTrendingEmotes.count
+            || !zip(next.topTrendingEmotes, current.topTrendingEmotes).allSatisfy({ $0.code == $1.code && $0.count == $1.count })
+            || abs(next.currentRatePerSec - current.currentRatePerSec) >= 0.5
+            || next.velocityBins != current.velocityBins {
+            pulseStore.snapshot = next
         }
     }
 
@@ -454,7 +474,11 @@ public final class ChatEngine: ObservableObject {
         guard !started else { return }
         started = true
 
-        // 1. Setup IRC event bridge — refresh an expired/expiring OAuth token FIRST so IRC
+        // 1. Hydrate cached global emotes & badges from disk synchronously so T=0ms messages
+        // already resolve emotes while live network revalidation runs in the background.
+        emoteManager.hydrateGlobalsFromDiskIfNeeded()
+
+        // 1b. Setup IRC event bridge — refresh an expired/expiring OAuth token FIRST so IRC
         // never connects with a stale token and triggers a double-refresh race on startup!
         Task { [weak self] in
             guard let self else { return }
@@ -526,6 +550,7 @@ public final class ChatEngine: ObservableObject {
             metadataTimer = Timer.scheduledTimer(withTimeInterval: 60.0, repeats: true) { [weak self] _ in
                 MainActor.assumeIsolated {
                     self?.refreshAllStreamMetadata()
+                    self?.emoteManager.evictIdleMedia(olderThan: 600)
                 }
             }
         }
@@ -595,6 +620,9 @@ public final class ChatEngine: ObservableObject {
             model.appendBatch([
                 .system(channel: key, text: "Connecting to \(key)…")
             ], isFocused: true)
+            // Hydrate cached channel 7TV/BTTV/FFZ/Twitch emotes & badges from disk immediately
+            // so history backfill and early IRC messages render emotes before 7TV API responds.
+            emoteManager.hydrateChannelCatalogFromDiskIfNeeded(channel: key)
             let needsJoin = activelyJoinedIRCChannels.insert(key).inserted
             Task { [weak self] in
                 guard let self else { return }

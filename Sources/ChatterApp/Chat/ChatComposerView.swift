@@ -700,6 +700,8 @@ private struct ComposerTextView: NSViewRepresentable {
         textView.isAutomaticTextReplacementEnabled = false
         textView.isAutomaticTextCompletionEnabled = false
         textView.isAutomaticSpellingCorrectionEnabled = false
+        textView.smartInsertDeleteEnabled = false
+        textView.enabledTextCheckingTypes = 0
         textView.font = Self.composerFont
         textView.textColor = textColor
         textView.insertionPointColor = textColor

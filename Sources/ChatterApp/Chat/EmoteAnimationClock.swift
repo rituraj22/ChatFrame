@@ -75,6 +75,7 @@ public final class EmoteAnimationClock {
     private var timer: Timer?
     private let startTime = CACurrentMediaTime()
     private var idleTickCount: Int = 0
+    private var cachedHasVisibleWindow: Bool = true
     private var observers: [NSObjectProtocol] = []
 
     private init() {
@@ -89,19 +90,27 @@ public final class EmoteAnimationClock {
         for name in resumeNames {
             observers.append(nc.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
                 MainActor.assumeIsolated {
-                    self?.resumeIfNeeded()
+                    guard let self else { return }
+                    self.refreshVisibleWindowState()
+                    if self.cachedHasVisibleWindow {
+                        self.resumeIfNeeded()
+                    } else {
+                        self.stopTimer()
+                    }
                 }
             })
         }
         let pauseNames: [Notification.Name] = [
             NSApplication.didHideNotification,
-            NSWindow.didMiniaturizeNotification
+            NSWindow.didMiniaturizeNotification,
+            NSWindow.willCloseNotification
         ]
         for name in pauseNames {
             observers.append(nc.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
                 MainActor.assumeIsolated {
                     guard let self else { return }
-                    if !self.hasVisibleAppWindow() {
+                    self.refreshVisibleWindowState()
+                    if !self.cachedHasVisibleWindow {
                         self.stopTimer()
                     }
                 }
@@ -121,6 +130,7 @@ public final class EmoteAnimationClock {
             CATransaction.commit()
         }
         if isEnabled {
+            refreshVisibleWindowState()
             startTimerIfNeeded()
         }
     }
@@ -134,14 +144,18 @@ public final class EmoteAnimationClock {
 
     /// Call when a tab or view becomes visible again so paused animations resume immediately.
     public func resumeIfNeeded() {
-        guard isEnabled, layers.anyObject != nil, hasVisibleAppWindow() else { return }
+        refreshVisibleWindowState()
+        guard isEnabled, layers.anyObject != nil, cachedHasVisibleWindow else { return }
         idleTickCount = 0
         startTimerIfNeeded()
     }
 
-    private func hasVisibleAppWindow() -> Bool {
-        guard !NSApp.isHidden else { return false }
-        return NSApp.windows.contains { win in
+    private func refreshVisibleWindowState() {
+        guard !NSApp.isHidden else {
+            cachedHasVisibleWindow = false
+            return
+        }
+        cachedHasVisibleWindow = NSApp.windows.contains { win in
             // Ignore NSStatusBarWindow and non-content auxiliary windows
             (win.canBecomeMain || win is NSPanel)
                 && win.isVisible
@@ -151,7 +165,7 @@ public final class EmoteAnimationClock {
     }
 
     private func startTimerIfNeeded() {
-        guard timer == nil, isEnabled, hasVisibleAppWindow() else { return }
+        guard timer == nil, isEnabled, cachedHasVisibleWindow else { return }
         let t = Timer(timeInterval: 1.0 / 30.0, repeats: true) { [weak self] _ in
             MainActor.assumeIsolated {
                 self?.tick()
@@ -173,7 +187,7 @@ public final class EmoteAnimationClock {
             return
         }
         // Stop timer immediately when the app has no visible, unoccluded windows.
-        guard hasVisibleAppWindow() else {
+        guard cachedHasVisibleWindow else {
             stopTimer()
             return
         }
@@ -187,8 +201,16 @@ public final class EmoteAnimationClock {
         var visibleLayerCount = 0
         for layer in active {
             guard !layer.isHidden, layer.superlayer != nil else { continue }
-            if let host = layer.hostView, host.window == nil || host.isHiddenOrHasHiddenAncestor {
-                continue
+            if let host = layer.hostView {
+                if host.window == nil || host.isHiddenOrHasHiddenAncestor {
+                    continue
+                }
+                // Skip off-screen prepared NSTableView rows clipped outside their scroll viewport
+                // so CoreAnimation only commits layers the user can actually see.
+                let vis = host.visibleRect
+                if vis.width <= 0 || vis.height <= 0 {
+                    continue
+                }
             }
             guard let media = layer.media, media.isAnimated else { continue }
             visibleLayerCount += 1

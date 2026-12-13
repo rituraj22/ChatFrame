@@ -1002,6 +1002,10 @@ private final class EmoteHistoryTextView: NSTextView {
         isAutomaticTextReplacementEnabled = false
         isAutomaticTextCompletionEnabled = false
         isAutomaticSpellingCorrectionEnabled = false
+        isAutomaticQuoteSubstitutionEnabled = false
+        isAutomaticDashSubstitutionEnabled = false
+        smartInsertDeleteEnabled = false
+        enabledTextCheckingTypes = 0
         drawsBackground = false
         textContainerInset = .zero
         textContainer?.lineFragmentPadding = 0
@@ -1010,6 +1014,10 @@ private final class EmoteHistoryTextView: NSTextView {
         isHorizontallyResizable = false
         wantsLayer = true
     }
+
+    override func checkTextInDocument(_ sender: Any?) {}
+    override func checkTextInSelection(_ sender: Any?) {}
+    override func checkText(in range: NSRange, types checkingTypes: NSTextCheckingTypes, options: [NSSpellChecker.OptionKey: Any] = [:]) {}
 
     required init?(coder: NSCoder) {
         fatalError("init(coder:) not supported")

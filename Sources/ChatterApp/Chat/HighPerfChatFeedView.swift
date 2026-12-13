@@ -127,6 +127,10 @@ private final class ChatMessageTextView: NSTextView {
         isAutomaticTextReplacementEnabled = false
         isAutomaticTextCompletionEnabled = false
         isAutomaticSpellingCorrectionEnabled = false
+        isAutomaticQuoteSubstitutionEnabled = false
+        isAutomaticDashSubstitutionEnabled = false
+        smartInsertDeleteEnabled = false
+        enabledTextCheckingTypes = 0
         focusRingType = .none
         drawsBackground = false
         textContainerInset = .zero
@@ -136,6 +140,10 @@ private final class ChatMessageTextView: NSTextView {
         isHorizontallyResizable = false
         wantsLayer = true
     }
+
+    override func checkTextInDocument(_ sender: Any?) {}
+    override func checkTextInSelection(_ sender: Any?) {}
+    override func checkText(in range: NSRange, types checkingTypes: NSTextCheckingTypes, options: [NSSpellChecker.OptionKey: Any] = [:]) {}
 
     func clearEmoteOverlays() {
         for binding in activeEmoteBindings {
@@ -231,7 +239,7 @@ private final class ChatMessageTextView: NSTextView {
             let allEmotes = [stack.base] + stack.overlays
             for emote in allEmotes {
                 guard let media = emoteManager.cachedMedia(forKey: emote.cacheKey) else {
-                    emoteManager.loadMedia(key: emote.cacheKey, url: emote.imageURL, maxPixelSize: 80)
+                    emoteManager.loadMedia(key: emote.cacheKey, url: emote.imageURL, maxPixelSize: 80, priority: .visible)
                     continue
                 }
                 let layer = AnimatedEmoteLayer()
@@ -1399,6 +1407,7 @@ public final class ChatFeedContainerView: NSView, NSTableViewDataSource, NSTable
     private let measuringTextContainer = NSTextContainer()
 
     private var mediaReloadWorkItem: DispatchWorkItem?
+    private var pendingMediaFlushDeadline: CFAbsoluteTime?
     private var resizeSettleWorkItem: DispatchWorkItem?
     private var pendingLoadedMediaKeys: Set<String> = []
     private var pendingWildcardMediaReload: Bool = false
@@ -1898,14 +1907,26 @@ public final class ChatFeedContainerView: NSView, NSTableViewDataSource, NSTable
 
         // Hidden background tabs accumulate loaded keys with zero table churn until switched to!
         guard isTabVisible else { return }
-        schedulePendingMediaFlush(delay: 0.12)
+        schedulePendingMediaFlush(delay: 0.032)
     }
 
     private func schedulePendingMediaFlush(delay: TimeInterval) {
-        // Coalesce burst arrivals and reload ONLY rows whose emote or badge actually just finished loading!
+        // Bounded throttle (not resetting debounce!): coalesce burst arrivals within `delay`
+        // without starving paint updates when multiple panes finish decoding emotes continuously.
+        let now = CFAbsoluteTimeGetCurrent()
+        let desiredDeadline = now + delay
+        if let existingDeadline = pendingMediaFlushDeadline,
+           mediaReloadWorkItem != nil,
+           existingDeadline <= desiredDeadline + 0.005 {
+            return
+        }
         mediaReloadWorkItem?.cancel()
+        pendingMediaFlushDeadline = desiredDeadline
         let item = DispatchWorkItem { [weak self] in
-            guard let self, self.isTabVisible else { return }
+            guard let self else { return }
+            self.mediaReloadWorkItem = nil
+            self.pendingMediaFlushDeadline = nil
+            guard self.isTabVisible else { return }
             let loadedKeys = self.pendingLoadedMediaKeys
             let wildcard = self.pendingWildcardMediaReload
             self.pendingLoadedMediaKeys.removeAll(keepingCapacity: true)
@@ -2589,8 +2610,11 @@ public final class ChatFeedContainerView: NSView, NSTableViewDataSource, NSTable
         filteredIndices = indices
     }
 
-    private func attributedString(for message: ChatMessage) -> NSAttributedString {
+    private func attributedString(for message: ChatMessage, triggerMediaLoads: Bool) -> NSAttributedString {
         if let cached = attrStringCache[message.id] {
+            if triggerMediaLoads {
+                ensureVisibleRowMediaLoaded(for: message)
+            }
             return cached
         }
         let built = ChatAttributedStringBuilder.build(
@@ -2598,13 +2622,40 @@ public final class ChatFeedContainerView: NSView, NSTableViewDataSource, NSTable
             settings: settings,
             palette: palette,
             emoteManager: emoteManager,
-            searchHighlight: searchHighlight
+            searchHighlight: searchHighlight,
+            triggerMediaLoads: triggerMediaLoads,
+            mediaLoadPriority: .visible
         )
         if attrStringCache.count > 2600 {
             pruneEvictedCacheEntries()
         }
         attrStringCache[message.id] = built
         return built
+    }
+
+    /// Triggers or promotes `.visible`-priority emote & badge fetches strictly for rows entering the viewport,
+    /// so off-screen height measurements never flood CDN queues in fast-moving chats.
+    private func ensureVisibleRowMediaLoaded(for message: ChatMessage) {
+        if settings.showBadges && !message.badges.isEmpty {
+            for ref in message.badges {
+                if let badge = emoteManager.badge(for: ref, channel: message.channel) {
+                    let cacheKey = ChatAttributedStringBuilder.badgeMediaKey(for: badge)
+                    if emoteManager.cachedMedia(forKey: cacheKey) == nil {
+                        emoteManager.loadMedia(key: cacheKey, url: badge.imageURL, maxPixelSize: 48, priority: .visible)
+                    }
+                }
+            }
+        }
+        for seg in message.segments {
+            if case .emote(let emote, let overlays) = seg {
+                if emoteManager.cachedMedia(forKey: emote.cacheKey) == nil {
+                    emoteManager.loadMedia(key: emote.cacheKey, url: emote.imageURL, maxPixelSize: 80, priority: .visible)
+                }
+                for ov in overlays where emoteManager.cachedMedia(forKey: ov.cacheKey) == nil {
+                    emoteManager.loadMedia(key: ov.cacheKey, url: ov.imageURL, maxPixelSize: 80, priority: .visible)
+                }
+            }
+        }
     }
 
     private func pruneEvictedCacheEntries() {
@@ -2670,7 +2721,7 @@ public final class ChatFeedContainerView: NSView, NSTableViewDataSource, NSTable
             return estimatedRowHeight(for: msg, textWidth: textWidth)
         }
 
-        let attr = attributedString(for: msg)
+        let attr = attributedString(for: msg, triggerMediaLoads: false)
         measuringTextContainer.containerSize = NSSize(width: textWidth, height: .greatestFiniteMagnitude)
         measuringTextStorage.setAttributedString(attr)
         measuringLayoutManager.ensureLayout(for: measuringTextContainer)
@@ -2721,7 +2772,7 @@ public final class ChatFeedContainerView: NSView, NSTableViewDataSource, NSTable
             cell = ChatMessageCellView(frame: NSRect(x: 0, y: 0, width: bounds.width, height: rowHeight))
             cell.identifier = ChatMessageCellView.identifier
         }
-        let attr = attributedString(for: msg)
+        let attr = attributedString(for: msg, triggerMediaLoads: true)
         cell.onHoverChanged = { [weak self] hoveredCell, entered in
             self?.handleCellHoverChanged(hoveredCell, entered: entered)
         }
