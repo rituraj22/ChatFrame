@@ -28,7 +28,7 @@ public final class InstantTooltipHUD {
         p.level = .popUpMenu
         p.ignoresMouseEvents = true
         p.hidesOnDeactivate = true
-        p.collectionBehavior = [.canJoinAllSpaces, .transient, .ignoresCycle]
+        p.collectionBehavior = [.transient, .ignoresCycle]
 
         containerView.wantsLayer = true
         containerView.layer?.cornerRadius = 6.5

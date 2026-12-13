@@ -251,7 +251,7 @@ struct ChatterApp: App {
         let currentIdx = leaves.firstIndex(where: { $0.id == engine.focusedLeafID }) ?? 0
         let nextIdx = (currentIdx + direction + leaves.count) % leaves.count
         let target = leaves[nextIdx]
-        engine.focusLeaf(target.id, channel: target.channel)
+        engine.focusLeaf(target.id, channel: target.channel, focusComposer: true)
     }
 
     private func showAboutPanel() {
@@ -305,7 +305,8 @@ struct ChatterApp: App {
                 window.titleVisibility = .hidden
                 window.styleMask.insert(.fullSizeContentView)
                 window.isMovableByWindowBackground = false
-                window.isMovable = false
+                window.isMovable = true
+                window.collectionBehavior.remove([.canJoinAllSpaces, .moveToActiveSpace])
                 window.tabbingMode = .disallowed
                 window.toolbar = nil
                 TrafficLightAligner.shared.attach(to: window, titlebarHeight: 40)
@@ -381,8 +382,6 @@ private final class TrafficLightAligner {
         let events: [Notification.Name] = [
             NSWindow.didResizeNotification,
             NSWindow.didEndLiveResizeNotification,
-            NSWindow.didBecomeKeyNotification,
-            NSWindow.didResignKeyNotification,
             NSWindow.didExitFullScreenNotification
         ]
         var tokens: [NSObjectProtocol] = []
@@ -406,9 +405,6 @@ private final class TrafficLightAligner {
     }
 
     func alignButtons(in window: NSWindow) {
-        if window.isMovable {
-            window.isMovable = false
-        }
         guard !window.styleMask.contains(.fullScreen) else { return }
         let types: [NSWindow.ButtonType] = [.closeButton, .miniaturizeButton, .zoomButton]
         let buttons = types.compactMap { window.standardWindowButton($0) }

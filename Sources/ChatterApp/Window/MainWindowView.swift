@@ -231,6 +231,7 @@ public struct MainWindowView: View {
                                     .background(Color(rgb: palette.accent).opacity(0.16), in: Capsule())
                             }
                             .buttonStyle(.chatterInteractive)
+                            .pointingHandCursor()
                         }
                     }
                     .padding(.horizontal, 14)
@@ -238,6 +239,7 @@ public struct MainWindowView: View {
                     .background(.ultraThinMaterial, in: Capsule())
                     .overlay(Capsule().stroke(Color(rgb: palette.accent).opacity(0.5), lineWidth: 0.75))
                     .shadow(color: Color.black.opacity(0.32), radius: 10, y: 4)
+                    .arrowCursor()
                     .padding(.top, 46)
                     Spacer()
                 }
@@ -674,6 +676,14 @@ private struct MainWindowObserversModifier: ViewModifier {
             }
             .onChange(of: showCommandPalette) { _, _ in
                 invalidateMainWindowCursorRects()
+            }
+            .onChange(of: hasAnyOverlay) { wasOpen, isOpen in
+                if wasOpen && !isOpen {
+                    // Wait for macOS sheet dismissal to clear `window.attachedSheet` before focusing the active chatbox.
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.12) {
+                        engine.requestActiveComposerFocus()
+                    }
+                }
             }
             .onAppear {
                 applyWindowLevelAndOpacity(settingsStore.settings.alwaysOnTop, settingsStore.settings.windowOpacity)

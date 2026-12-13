@@ -832,16 +832,12 @@ private struct TabPointerSurface: NSViewRepresentable {
         @objc private func handleMenuClose() { onMenuClose?() }
 
         override func mouseDown(with event: NSEvent) {
-            // ⌘+drag escape hatch: move the window directly with zero SkyLight lag
+            // ⌘+drag escape hatch: delegate directly to native macOS window dragging
             if event.modifierFlags.contains(.command), let window {
                 mouseDownWindowPoint = nil
                 didStartSlide = false
-                WindowDragCoordinator.trackDirectWindowDrag(window: window)
+                window.performDrag(with: event)
                 return
-            }
-
-            if let window, window.isMovable {
-                window.isMovable = false
             }
 
             didStartSlide = false
@@ -886,72 +882,10 @@ private struct TabPointerSurface: NSViewRepresentable {
     }
 }
 
-/// Coordinates direct synchronous window dragging and instant maximize while keeping
-/// `NSWindow.isMovable = false` permanently so macOS `.hiddenTitleBar` / `NSThemeFrame`
-/// NEVER hijacks tab drags and SkyLight NEVER drops a window drag!
+/// Coordinates instant double-click maximize / restore on the custom titlebar.
 @MainActor
 enum WindowDragCoordinator {
     private static var preZoomFrames: [Int: NSRect] = [:]
-
-    /// Synchronously tracks a window drag from the current mouse-down until `.leftMouseUp`
-    /// using global `NSEvent.mouseLocation` + `window.setFrameOrigin(_:)`.
-    /// - Zero dependence on `window.isMovable` or async SkyLight `performDrag(with:)` handoffs
-    /// - 0ms startup latency, 100% registration rate, full multi-monitor support
-    /// - 2.5pt movement threshold prevents accidental nudges during fast double-clicks
-    static func trackDirectWindowDrag(window: NSWindow) {
-        guard !window.styleMask.contains(.fullScreen) else { return }
-
-        let startMouse = NSEvent.mouseLocation
-        let startOrigin = window.frame.origin
-        let windowSize = window.frame.size
-        var didCrossThreshold = false
-
-        window.trackEvents(
-            matching: [.leftMouseDragged, .leftMouseUp],
-            timeout: .greatestFiniteMagnitude,
-            mode: .eventTracking
-        ) { event, stop in
-            guard let event else {
-                stop.pointee = true
-                return
-            }
-            if event.type == .leftMouseUp {
-                stop.pointee = true
-                return
-            }
-
-            let currentMouse = NSEvent.mouseLocation
-            let dx = currentMouse.x - startMouse.x
-            let dy = currentMouse.y - startMouse.y
-            if !didCrossThreshold {
-                guard hypot(dx, dy) >= 2.5 else { return }
-                didCrossThreshold = true
-            }
-
-            let candidate = NSPoint(x: startOrigin.x + dx, y: startOrigin.y + dy)
-            let clamped = constrainedOrigin(candidate, windowSize: windowSize, cursor: currentMouse)
-            window.setFrameOrigin(clamped)
-        }
-    }
-
-    /// Prevents dragging the titlebar behind the macOS menu bar on displays that have no
-    /// other monitor stacked above them, while allowing seamless multi-monitor dragging.
-    private static func constrainedOrigin(_ candidate: NSPoint, windowSize: NSSize, cursor: NSPoint) -> NSPoint {
-        guard let screen = NSScreen.screens.first(where: { $0.frame.contains(cursor) }) else {
-            return candidate
-        }
-        let hasScreenAbove = NSScreen.screens.contains { other in
-            other != screen &&
-            other.frame.minY >= screen.frame.maxY - 2 &&
-            other.frame.maxX > candidate.x &&
-            other.frame.minX < candidate.x + windowSize.width
-        }
-        if hasScreenAbove {
-            return candidate
-        }
-        let maxOriginY = screen.visibleFrame.maxY - windowSize.height
-        return NSPoint(x: candidate.x, y: min(candidate.y, maxOriginY))
-    }
 
     /// Instant single-frame maximize / restore (zero 15-frame AppKit zoom CoreText reflow crawl).
     static func toggleInstantMaximize(window: NSWindow) {
@@ -1036,7 +970,7 @@ struct WindowDragArea: NSViewRepresentable {
                 }
                 return
             }
-            WindowDragCoordinator.trackDirectWindowDrag(window: window)
+            window.performDrag(with: event)
         }
     }
 }
