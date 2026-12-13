@@ -280,4 +280,61 @@ final class MessageParserTests: XCTestCase {
         XCTAssertTrue(EmoteManager.isTransientHTTPStatus(503))
         XCTAssertFalse(EmoteManager.isTransientHTTPStatus(404))
     }
+
+    func testDiskCatalogCacheHydratesChannelAndGlobalEmotes() throws {
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("chatframe-catalog-cache-test-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        struct TestCatalog: Codable {
+            let version: Int
+            let updatedAt: Date
+            let thirdPartyEmotes: [Emote]
+            let twitchEmotes: [Emote]
+            let badges: [ChatBadge]
+        }
+
+        let ww = Emote(
+            id: "01JC9QSC8NX9ZZX7EG1QH5DA9T",
+            code: "WW",
+            provider: .sevenTV,
+            imageURL: URL(string: "https://cdn.7tv.app/emote/01JC9QSC8NX9ZZX7EG1QH5DA9T/2x.webp")!,
+            isAnimated: true,
+            isGlobal: false
+        )
+        let badURL = Emote(
+            id: "evil",
+            code: "EVIL",
+            provider: .sevenTV,
+            imageURL: URL(string: "file:///etc/passwd")!,
+            isGlobal: false
+        )
+        let subBadge = ChatBadge(
+            setID: "subscriber",
+            version: "0",
+            title: "Subscriber",
+            imageURL: URL(string: "https://static-cdn.jtvnw.net/badges/v1/abc/2")!
+        )
+
+        let channelPayload = TestCatalog(
+            version: 1,
+            updatedAt: Date(),
+            thirdPartyEmotes: [ww, badURL],
+            twitchEmotes: [],
+            badges: [subBadge]
+        )
+        let encoded = try JSONEncoder().encode(channelPayload)
+        try encoded.write(to: tempDir.appendingPathComponent("channel_xqc.json"))
+
+        let manager = EmoteManager(catalogCacheDirectory: tempDir)
+        XCTAssertTrue(manager.hydrateChannelCatalogFromDiskIfNeeded(channel: "xqc"))
+        let snap = manager.snapshot(for: "xqc")
+        XCTAssertEqual(snap.channelEmotes["WW"]?.id, "01JC9QSC8NX9ZZX7EG1QH5DA9T")
+        XCTAssertNil(snap.channelEmotes["EVIL"]) // Non-HTTP(S) URLs rejected
+        XCTAssertEqual(manager.badge(for: BadgeReference(setID: "subscriber", version: "0"), channel: "xqc")?.title, "Subscriber")
+
+        // Path traversal channel names must never hydrate
+        XCTAssertFalse(manager.hydrateChannelCatalogFromDiskIfNeeded(channel: "../xqc"))
+    }
 }

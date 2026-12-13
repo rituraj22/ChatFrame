@@ -139,7 +139,7 @@ public final class ChatAttributedStringBuilder {
             paragraph: paragraph,
             centerParagraph: centerParagraph,
             primaryColor: palette.primaryText.nsColor,
-            primaryDimmedColor: palette.primaryText.nsColor.withAlphaComponent(0.82),
+            primaryDimmedColor: palette.primaryText.nsColor.withAlphaComponent(0.86),
             secondaryColor: palette.secondaryText.nsColor,
             timestampColor: palette.timestampText.nsColor,
             deletedColor: palette.deletedText.nsColor,
@@ -185,7 +185,9 @@ public final class ChatAttributedStringBuilder {
         settings: AppSettings,
         palette: ThemePalette,
         emoteManager: EmoteManager,
-        searchHighlight: String = ""
+        searchHighlight: String = "",
+        triggerMediaLoads: Bool = true,
+        mediaLoadPriority: EmoteMediaPriority = .visible
     ) -> NSAttributedString {
         let fontSize = CGFloat(settings.fontSize)
         let st = resolveStyle(settings: settings, palette: palette)
@@ -316,7 +318,14 @@ public final class ChatAttributedStringBuilder {
             let badgeSize = round(fontSize * 1.15)
             let yOffset = round((bodyFont.capHeight - badgeSize) * 0.5) - 0.5
             for ref in message.badges {
-                if let badgeImg = resolveBadgeImage(ref: ref, channel: message.channel, size: badgeSize, emoteManager: emoteManager) {
+                if let badgeImg = resolveBadgeImage(
+                    ref: ref,
+                    channel: message.channel,
+                    size: badgeSize,
+                    emoteManager: emoteManager,
+                    triggerMediaLoads: triggerMediaLoads,
+                    priority: mediaLoadPriority
+                ) {
                     let attachment = NSTextAttachment()
                     attachment.image = badgeImg
                     attachment.bounds = CGRect(x: 0, y: yOffset, width: badgeSize, height: badgeSize)
@@ -404,7 +413,9 @@ public final class ChatAttributedStringBuilder {
             secondaryColor: st.secondaryColor,
             elevatedSurfaceColor: st.elevatedSurfaceColor,
             cheerGoldColor: st.cheerGoldColor,
-            emoteManager: emoteManager
+            emoteManager: emoteManager,
+            triggerMediaLoads: triggerMediaLoads,
+            mediaLoadPriority: mediaLoadPriority
         )
         let bodyEndLocation = result.length
 
@@ -616,7 +627,9 @@ public final class ChatAttributedStringBuilder {
         secondaryColor: NSColor,
         elevatedSurfaceColor: NSColor,
         cheerGoldColor: NSColor,
-        emoteManager: EmoteManager
+        emoteManager: EmoteManager,
+        triggerMediaLoads: Bool = true,
+        mediaLoadPriority: EmoteMediaPriority = .visible
     ) {
         for segment in segments {
             switch segment {
@@ -645,11 +658,23 @@ public final class ChatAttributedStringBuilder {
 
             case .emote(let emote, let overlays):
                 let media = emoteManager.cachedMedia(forKey: emote.cacheKey)
-                if media == nil {
-                    emoteManager.loadMedia(key: emote.cacheKey, url: emote.imageURL, maxPixelSize: 80)
+                if media == nil && triggerMediaLoads {
+                    emoteManager.loadMedia(
+                        key: emote.cacheKey,
+                        url: emote.imageURL,
+                        maxPixelSize: 80,
+                        priority: mediaLoadPriority
+                    )
                 }
-                for ov in overlays where emoteManager.cachedMedia(forKey: ov.cacheKey) == nil {
-                    emoteManager.loadMedia(key: ov.cacheKey, url: ov.imageURL, maxPixelSize: 80)
+                if triggerMediaLoads {
+                    for ov in overlays where emoteManager.cachedMedia(forKey: ov.cacheKey) == nil {
+                        emoteManager.loadMedia(
+                            key: ov.cacheKey,
+                            url: ov.imageURL,
+                            maxPixelSize: 80,
+                            priority: mediaLoadPriority
+                        )
+                    }
                 }
 
                 let ratio = media?.aspectRatio ?? emote.aspectRatio
@@ -757,14 +782,18 @@ public final class ChatAttributedStringBuilder {
         ref: BadgeReference,
         channel: String,
         size: CGFloat,
-        emoteManager: EmoteManager
+        emoteManager: EmoteManager,
+        triggerMediaLoads: Bool = true,
+        priority: EmoteMediaPriority = .visible
     ) -> NSImage? {
         if let badge = emoteManager.badge(for: ref, channel: channel) {
             let cacheKey = badgeMediaKey(for: badge)
             if let media = emoteManager.cachedMedia(forKey: cacheKey), let cg = media.firstFrame {
                 return cachedStaticImage(key: cacheKey, cgImage: cg, size: NSSize(width: size, height: size))
             }
-            emoteManager.loadMedia(key: cacheKey, url: badge.imageURL, maxPixelSize: 48)
+            if triggerMediaLoads {
+                emoteManager.loadMedia(key: cacheKey, url: badge.imageURL, maxPixelSize: 48, priority: priority)
+            }
         }
         return fallbackBadgeImage(setID: ref.setID, size: size)
     }

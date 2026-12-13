@@ -152,12 +152,16 @@ public struct EmoteInspectorPopover: View {
 
     private var stageMedias: [DecodedEmoteMedia] {
         stageEmotes.compactMap { emote in
-            mediaByKey[hiResKey(for: emote)] ?? emoteManager.cachedMedia(forKey: emote.cacheKey)
+            mediaByKey[hiResKey(for: emote)]
+                ?? mediaByKey[emote.cacheKey]
+                ?? emoteManager.cachedMedia(forKey: emote.cacheKey)
         }
     }
 
     private var activeMedia: DecodedEmoteMedia? {
-        mediaByKey[hiResKey(for: selectedEmote)] ?? emoteManager.cachedMedia(forKey: selectedEmote.cacheKey)
+        mediaByKey[hiResKey(for: selectedEmote)]
+            ?? mediaByKey[selectedEmote.cacheKey]
+            ?? emoteManager.cachedMedia(forKey: selectedEmote.cacheKey)
     }
 
     private var providerColor: Color {
@@ -359,21 +363,43 @@ public struct EmoteInspectorPopover: View {
 
     private func loadHighResEmotes() {
         for emote in allEmotes {
+            // 1. Prioritize the smaller chat-size (2x) asset first via express lane so BOTH the popover
+            // and the chat feed display the clicked emote immediately (even if 3x is much larger).
+            if let cachedBase = emoteManager.cachedMedia(forKey: emote.cacheKey) {
+                mediaByKey[emote.cacheKey] = cachedBase
+            } else {
+                emoteManager.loadMedia(
+                    key: emote.cacheKey,
+                    url: emote.imageURL,
+                    maxPixelSize: 80,
+                    priority: .userInitiated,
+                    forceRetry: true
+                ) { media in
+                    guard let media else { return }
+                    DispatchQueue.main.async {
+                        self.mediaByKey[emote.cacheKey] = media
+                    }
+                }
+            }
+
+            // 2. Also load high-res (3x/4x) preview at user-initiated priority and upgrade seamlessly.
             let key = hiResKey(for: emote)
             if let existing = emoteManager.cachedMedia(forKey: key) {
                 mediaByKey[key] = existing
             } else {
                 let url = emote.highResURL ?? emote.imageURL
-                emoteManager.loadMedia(key: key, url: url, maxPixelSize: 256, forceRetry: true) { media in
+                emoteManager.loadMedia(
+                    key: key,
+                    url: url,
+                    maxPixelSize: 256,
+                    priority: .userInitiated,
+                    forceRetry: true
+                ) { media in
                     guard let media else { return }
                     DispatchQueue.main.async {
                         self.mediaByKey[key] = media
                     }
                 }
-            }
-            // If the chat-feed entry previously failed transiently, force-retry it too so chat heals immediately.
-            if emoteManager.cachedMedia(forKey: emote.cacheKey) == nil {
-                emoteManager.loadMedia(key: emote.cacheKey, url: emote.imageURL, maxPixelSize: 80, forceRetry: true)
             }
         }
     }

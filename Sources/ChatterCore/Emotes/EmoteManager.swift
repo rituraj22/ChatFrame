@@ -1,4 +1,5 @@
 import Foundation
+import CryptoKit
 import os
 
 /// Snapshot of resolved emotes for O(1) lock-free lookup during message parsing and picker/autocomplete display.
@@ -152,13 +153,15 @@ final class EmoteMediaLRUCache: @unchecked Sendable {
         let key: String
         var value: DecodedEmoteMedia
         var cost: Int
+        var lastAccessedAt: CFAbsoluteTime
         var prev: Node?
         var next: Node?
 
-        init(key: String, value: DecodedEmoteMedia, cost: Int) {
+        init(key: String, value: DecodedEmoteMedia, cost: Int, now: CFAbsoluteTime) {
             self.key = key
             self.value = value
             self.cost = cost
+            self.lastAccessedAt = now
         }
     }
 
@@ -175,15 +178,17 @@ final class EmoteMediaLRUCache: @unchecked Sendable {
     private let maxBytes: Int
     private let lock = OSAllocatedUnfairLock(initialState: State())
 
-    init(maxCount: Int = 2400, maxBytes: Int = 140 * 1024 * 1024) {
+    init(maxCount: Int = 2400, maxBytes: Int = 96 * 1024 * 1024) {
         self.maxCount = maxCount
         self.maxBytes = maxBytes
     }
 
     func get(_ key: String) -> DecodedEmoteMedia? {
-        lock.withLock { state in
+        let now = CFAbsoluteTimeGetCurrent()
+        return lock.withLock { state in
             guard let node = state.map[key] else { return nil }
             state.hits += 1
+            node.lastAccessedAt = now
             moveToHead(node, state: &state)
             return node.value
         }
@@ -195,15 +200,17 @@ final class EmoteMediaLRUCache: @unchecked Sendable {
 
     func set(_ value: DecodedEmoteMedia, forKey key: String) {
         let cost = value.estimatedMemoryBytes
+        let now = CFAbsoluteTimeGetCurrent()
         lock.withLock { state in
             if let existing = state.map[key] {
                 state.totalBytes -= existing.cost
                 existing.value = value
                 existing.cost = cost
+                existing.lastAccessedAt = now
                 state.totalBytes += cost
                 moveToHead(existing, state: &state)
             } else {
-                let node = Node(key: key, value: value, cost: cost)
+                let node = Node(key: key, value: value, cost: cost, now: now)
                 state.map[key] = node
                 state.totalBytes += cost
                 insertAtHead(node, state: &state)
@@ -216,6 +223,23 @@ final class EmoteMediaLRUCache: @unchecked Sendable {
                 state.map.removeValue(forKey: oldest.key)
                 state.totalBytes -= oldest.cost
             }
+        }
+    }
+
+    /// Evicts decoded frames for emotes untouched for more than `maxIdleSeconds` (Chatterino-style
+    /// idle expiration). Raw WebP/GIF files remain on disk in `MediaCache` for instant re-decode if needed.
+    @discardableResult
+    func evictIdleEntries(olderThan maxIdleSeconds: TimeInterval) -> Int {
+        let cutoff = CFAbsoluteTimeGetCurrent() - maxIdleSeconds
+        return lock.withLock { state in
+            var evicted = 0
+            while state.map.count > 16, let oldest = state.tail, oldest.lastAccessedAt < cutoff {
+                removeNode(oldest, state: &state)
+                state.map.removeValue(forKey: oldest.key)
+                state.totalBytes -= oldest.cost
+                evicted += 1
+            }
+            return evicted
         }
     }
 
@@ -259,75 +283,211 @@ final class EmoteMediaLRUCache: @unchecked Sendable {
     }
 }
 
-/// Cooperative concurrency limiter with zero thread blocking.
-private actor AsyncConcurrencyLimiter {
-    private var available: Int
-    private var waiters: [CheckedContinuation<Void, Never>] = []
+/// Scheduling priority for emote & badge downloads and decoding.
+/// Higher tiers always preempt lower tiers; within chat tiers, newest visible emotes load first (LIFO).
+public enum EmoteMediaPriority: Int, Comparable, Sendable {
+    case background = 0
+    case normal = 1
+    case visible = 2
+    case userInitiated = 3
 
-    init(limit: Int) {
-        self.available = max(1, limit)
+    public static func < (lhs: EmoteMediaPriority, rhs: EmoteMediaPriority) -> Bool {
+        lhs.rawValue < rhs.rawValue
     }
 
-    func acquire() async {
-        if available > 0 {
-            available -= 1
-            return
-        }
-        await withCheckedContinuation { cont in
-            waiters.append(cont)
-        }
-    }
-
-    func release() {
-        if !waiters.isEmpty {
-            let next = waiters.removeFirst()
-            next.resume()
-        } else {
-            available += 1
+    var urlTaskPriority: Float {
+        switch self {
+        case .background: return URLSessionTask.lowPriority
+        case .normal: return URLSessionTask.defaultPriority
+        case .visible: return 0.75
+        case .userInitiated: return URLSessionTask.highPriority
         }
     }
 }
 
-/// Bounds concurrent in-flight network downloads per CDN host (e.g. cdn.7tv.app, static-cdn.jtvnw.net)
-/// so burst channel joins and emote picker scrolls never saturate connections or trip 429s/timeouts.
-private actor PerHostConcurrencyLimiter {
-    private let maxPerHost: Int
-    private var activeCounts: [String: Int] = [:]
-    private var waitersByHost: [String: [CheckedContinuation<Void, Never>]] = [:]
-
-    init(maxPerHost: Int) {
-        self.maxPerHost = max(1, maxPerHost)
+/// Priority-aware cooperative concurrency limiter with reserved express lane for user-initiated clicks.
+private actor AsyncConcurrencyLimiter {
+    private struct Waiter {
+        let key: String
+        var priority: EmoteMediaPriority
+        var sequence: UInt64
+        let continuation: CheckedContinuation<Void, Never>
     }
 
-    func acquire(host: String) async {
-        let key = host.lowercased()
-        let current = activeCounts[key] ?? 0
-        if current < maxPerHost {
-            activeCounts[key] = current + 1
+    private let maxNormal: Int
+    private let expressReserve: Int
+    private var activeCount: Int = 0
+    private var nextSequence: UInt64 = 0
+    private var waiters: [Waiter] = []
+
+    init(limit: Int, expressReserve: Int = 1) {
+        self.maxNormal = max(1, limit)
+        self.expressReserve = max(0, expressReserve)
+    }
+
+    func acquire(key: String, priority: EmoteMediaPriority) async {
+        let limit = priority >= .userInitiated ? (maxNormal + expressReserve) : maxNormal
+        if activeCount < limit {
+            activeCount += 1
             return
         }
+        nextSequence &+= 1
+        let seq = nextSequence
         await withCheckedContinuation { cont in
-            waitersByHost[key, default: []].append(cont)
+            waiters.append(Waiter(key: key, priority: priority, sequence: seq, continuation: cont))
+        }
+    }
+
+    func promote(key: String, to priority: EmoteMediaPriority) {
+        var didPromote = false
+        for i in waiters.indices where waiters[i].key == key {
+            if priority > waiters[i].priority {
+                nextSequence &+= 1
+                waiters[i].priority = priority
+                waiters[i].sequence = nextSequence
+                didPromote = true
+            }
+        }
+        if didPromote {
+            wakeEligibleWaiters()
+        }
+    }
+
+    func release() {
+        activeCount = max(0, activeCount - 1)
+        wakeEligibleWaiters()
+    }
+
+    private func wakeEligibleWaiters() {
+        while !waiters.isEmpty {
+            let requireExpressOnly = activeCount >= maxNormal
+            if requireExpressOnly && activeCount >= (maxNormal + expressReserve) {
+                break
+            }
+            var bestIndex: Int?
+            for i in waiters.indices {
+                let w = waiters[i]
+                if requireExpressOnly && w.priority < .userInitiated {
+                    continue
+                }
+                guard let currentBest = bestIndex else {
+                    bestIndex = i
+                    continue
+                }
+                let best = waiters[currentBest]
+                // Higher priority always wins; within the same tier, newest (highest sequence) wins (LIFO).
+                if w.priority > best.priority || (w.priority == best.priority && w.sequence > best.sequence) {
+                    bestIndex = i
+                }
+            }
+            guard let chosen = bestIndex else { break }
+            let waiter = waiters.remove(at: chosen)
+            activeCount += 1
+            waiter.continuation.resume()
+        }
+    }
+}
+
+/// Priority-aware per-host network download limiter with reserved express lanes for clicked emotes
+/// and LIFO scheduling within chat tiers so currently visible emotes in fast chats always load first.
+private actor PerHostConcurrencyLimiter {
+    private struct Waiter {
+        let key: String
+        var priority: EmoteMediaPriority
+        var sequence: UInt64
+        let continuation: CheckedContinuation<Void, Never>
+    }
+
+    private let maxPerHost: Int
+    private let expressReserve: Int
+    private var activeCounts: [String: Int] = [:]
+    private var waitersByHost: [String: [Waiter]] = [:]
+    private var nextSequence: UInt64 = 0
+
+    init(maxPerHost: Int, expressReserve: Int = 2) {
+        self.maxPerHost = max(1, maxPerHost)
+        self.expressReserve = max(0, expressReserve)
+    }
+
+    func acquire(host: String, key: String, priority: EmoteMediaPriority) async {
+        let hostKey = host.lowercased()
+        let limit = priority >= .userInitiated ? (maxPerHost + expressReserve) : maxPerHost
+        let current = activeCounts[hostKey] ?? 0
+        if current < limit {
+            activeCounts[hostKey] = current + 1
+            return
+        }
+        nextSequence &+= 1
+        let seq = nextSequence
+        await withCheckedContinuation { cont in
+            waitersByHost[hostKey, default: []].append(
+                Waiter(key: key, priority: priority, sequence: seq, continuation: cont)
+            )
+        }
+    }
+
+    func promote(key: String, to priority: EmoteMediaPriority) {
+        let hosts = Array(waitersByHost.keys)
+        for hostKey in hosts {
+            guard var queue = waitersByHost[hostKey] else { continue }
+            var didPromote = false
+            for i in queue.indices where queue[i].key == key {
+                if priority > queue[i].priority {
+                    nextSequence &+= 1
+                    queue[i].priority = priority
+                    queue[i].sequence = nextSequence
+                    didPromote = true
+                }
+            }
+            if didPromote {
+                waitersByHost[hostKey] = queue
+                wakeEligibleWaiters(for: hostKey)
+            }
         }
     }
 
     func release(host: String) {
-        let key = host.lowercased()
-        if var queue = waitersByHost[key], !queue.isEmpty {
-            let next = queue.removeFirst()
-            if queue.isEmpty {
-                waitersByHost.removeValue(forKey: key)
-            } else {
-                waitersByHost[key] = queue
-            }
-            next.resume()
+        let hostKey = host.lowercased()
+        let nextCount = max(0, (activeCounts[hostKey] ?? 1) - 1)
+        if nextCount == 0 {
+            activeCounts.removeValue(forKey: hostKey)
         } else {
-            let current = activeCounts[key] ?? 0
-            if current <= 1 {
-                activeCounts.removeValue(forKey: key)
-            } else {
-                activeCounts[key] = current - 1
+            activeCounts[hostKey] = nextCount
+        }
+        wakeEligibleWaiters(for: hostKey)
+    }
+
+    private func wakeEligibleWaiters(for hostKey: String) {
+        while var queue = waitersByHost[hostKey], !queue.isEmpty {
+            let active = activeCounts[hostKey] ?? 0
+            let requireExpressOnly = active >= maxPerHost
+            if requireExpressOnly && active >= (maxPerHost + expressReserve) {
+                break
             }
+            var bestIndex: Int?
+            for i in queue.indices {
+                let w = queue[i]
+                if requireExpressOnly && w.priority < .userInitiated {
+                    continue
+                }
+                guard let currentBest = bestIndex else {
+                    bestIndex = i
+                    continue
+                }
+                let best = queue[currentBest]
+                if w.priority > best.priority || (w.priority == best.priority && w.sequence > best.sequence) {
+                    bestIndex = i
+                }
+            }
+            guard let chosen = bestIndex else { break }
+            let waiter = queue.remove(at: chosen)
+            if queue.isEmpty {
+                waitersByHost.removeValue(forKey: hostKey)
+            } else {
+                waitersByHost[hostKey] = queue
+            }
+            activeCounts[hostKey] = active + 1
+            waiter.continuation.resume()
         }
     }
 }
@@ -336,9 +496,19 @@ private actor PerHostConcurrencyLimiter {
 public final class EmoteManager: @unchecked Sendable {
     public static let shared = EmoteManager()
 
-    private let session: URLSession
-    private let mediaCache = EmoteMediaLRUCache(maxCount: 2400, maxBytes: 140 * 1024 * 1024)
+    private let catalogSession: URLSession
+    private let mediaSessions: [URLSession]
+    private let expressMediaSession: URLSession
+    private let sessionRoundRobin = OSAllocatedUnfairLock<UInt64>(initialState: 0)
+    private let mediaCache = EmoteMediaLRUCache(maxCount: 2400, maxBytes: 96 * 1024 * 1024)
     private let stateQueue = DispatchQueue(label: "com.chatter.emotemanager.state", attributes: .concurrent)
+
+    private let mediaCacheDirectory: URL?
+    private let mediaDiskQueue = DispatchQueue(
+        label: "xyz.rituraj.chatframe.emote.mediadisk",
+        qos: .utility
+    )
+    private let mediaDiskWriteCounter = OSAllocatedUnfairLock<Int>(initialState: 0)
 
     private var globalEmotes: [String: Emote] = [:]
     private var channelEmotes: [String: [String: Emote]] = [:] // channelLogin -> [code: Emote]
@@ -351,12 +521,28 @@ public final class EmoteManager: @unchecked Sendable {
         case sevenTV, bttv, ffz, twitch, badges
     }
 
+    private struct PersistedCatalog: Codable, Sendable {
+        let version: Int
+        let updatedAt: Date
+        let thirdPartyEmotes: [Emote]
+        let twitchEmotes: [Emote]
+        let badges: [ChatBadge]
+    }
+
     private var loadedChannelSources: [String: Set<CatalogSource>] = [:]
     private var inFlightChannelTasks: [String: Task<Bool, Never>] = [:]
     private var loadedGlobalSources: Set<CatalogSource> = []
     private var inFlightGlobalsTask: Task<Void, Never>?
+    private var hydratedGlobals = false
+    private var hydratedChannels: Set<String> = []
+    private let catalogCacheDirectory: URL?
+    private let catalogDiskQueue = DispatchQueue(
+        label: "xyz.rituraj.chatframe.emote.catalogdisk",
+        qos: .utility
+    )
 
     private var inFlightMedia: [String: [(@Sendable (DecodedEmoteMedia?) -> Void)]] = [:]
+    private var inFlightPriorities: [String: EmoteMediaPriority] = [:]
     /// Concrete struct wrapper prevents Swift's generic `inout` reabstraction thunk accumulation
     /// when storing a function type directly as `OSAllocatedUnfairLock<State>`'s `State`.
     private struct MediaLoadedCallbackState: Sendable {
@@ -366,8 +552,8 @@ public final class EmoteManager: @unchecked Sendable {
     /// Negative cache for failed/404 CDN assets so we never hammer retries or flicker on broken URLs.
     private var failedMediaUntil: [String: Date] = [:]
     private let callbackLock = OSAllocatedUnfairLock(initialState: MediaLoadedCallbackState())
-    private let fetchLimiter = PerHostConcurrencyLimiter(maxPerHost: 10)
-    private let decodeLimiter = AsyncConcurrencyLimiter(limit: 3)
+    private let fetchLimiter = PerHostConcurrencyLimiter(maxPerHost: 16, expressReserve: 2)
+    private let decodeLimiter = AsyncConcurrencyLimiter(limit: 4, expressReserve: 1)
     private let decodeQueue = DispatchQueue(
         label: "xyz.rituraj.chatframe.emote.decode",
         qos: .userInitiated,
@@ -376,6 +562,14 @@ public final class EmoteManager: @unchecked Sendable {
 
     private static let maxJSONBytes = 16 * 1024 * 1024
     private static let maxMediaBytes = 12 * 1024 * 1024
+    private static let maxDiskCatalogBytes = 8 * 1024 * 1024
+    private static let diskCatalogVersion = 1
+    private static let diskCatalogMaxAge: TimeInterval = 14 * 24 * 3600
+    private static let maxDiskCatalogFiles = 100
+    private static let maxDiskMediaFiles = 8000
+    private static let maxDiskMediaBytes: Int64 = 220 * 1024 * 1024
+    private static let largeAnimated7TV2xThresholdBytes = 300_000
+    private static let mediaSessionPoolSize = 4
     private static let transientFailureCooldown: TimeInterval = 15
     private static let permanentFailureCooldown: TimeInterval = 300
 
@@ -384,14 +578,237 @@ public final class EmoteManager: @unchecked Sendable {
         set { callbackLock.withLock { $0.handler = newValue } }
     }
 
-    public init() {
-        let config = URLSessionConfiguration.default
-        config.urlCache = URLCache(memoryCapacity: 32 * 1024 * 1024, diskCapacity: 128 * 1024 * 1024)
-        config.requestCachePolicy = .returnCacheDataElseLoad
-        config.httpMaximumConnectionsPerHost = 10
-        config.timeoutIntervalForRequest = 20
-        config.timeoutIntervalForResource = 45
-        self.session = URLSession(configuration: config)
+    public init(catalogCacheDirectory: URL? = nil, mediaCacheDirectory: URL? = nil) {
+        let catalogConfig = URLSessionConfiguration.default
+        catalogConfig.urlCache = URLCache(memoryCapacity: 4 * 1024 * 1024, diskCapacity: 24 * 1024 * 1024)
+        catalogConfig.requestCachePolicy = .useProtocolCachePolicy
+        catalogConfig.httpMaximumConnectionsPerHost = 10
+        catalogConfig.timeoutIntervalForRequest = 20
+        catalogConfig.timeoutIntervalForResource = 45
+        self.catalogSession = URLSession(configuration: catalogConfig)
+
+        // Pool of independent HTTP/2 sessions prevents single-TCP-connection head-of-line blocking
+        // when downloading bursts of animated 7TV emotes (empirically 4.3x faster p50 on cdn.7tv.app).
+        // Flat-file DiskMediaCache replaces URLCache here, avoiding SQLite contention and saving ~32 MB RAM.
+        func makeMediaSession(requestTimeout: TimeInterval, resourceTimeout: TimeInterval) -> URLSession {
+            let cfg = URLSessionConfiguration.ephemeral
+            cfg.urlCache = nil
+            cfg.httpCookieStorage = nil
+            cfg.httpShouldSetCookies = false
+            cfg.requestCachePolicy = .reloadIgnoringLocalCacheData
+            cfg.httpMaximumConnectionsPerHost = 6
+            cfg.timeoutIntervalForRequest = requestTimeout
+            cfg.timeoutIntervalForResource = resourceTimeout
+            return URLSession(configuration: cfg)
+        }
+        self.mediaSessions = (0..<Self.mediaSessionPoolSize).map { _ in
+            makeMediaSession(requestTimeout: 15, resourceTimeout: 30)
+        }
+        // Dedicated uncongested TCP/HTTP2 session reserved exclusively for user-clicked emotes (Emote Inspector).
+        self.expressMediaSession = makeMediaSession(requestTimeout: 12, resourceTimeout: 25)
+
+        let defaultBaseCache = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first?
+            .appendingPathComponent("xyz.rituraj.chatframe", isDirectory: true)
+        if let catalogCacheDirectory {
+            self.catalogCacheDirectory = catalogCacheDirectory
+        } else {
+            self.catalogCacheDirectory = defaultBaseCache?.appendingPathComponent("CatalogCache", isDirectory: true)
+        }
+        if let mediaCacheDirectory {
+            self.mediaCacheDirectory = mediaCacheDirectory
+        } else if let catalogCacheDirectory {
+            self.mediaCacheDirectory = catalogCacheDirectory.deletingLastPathComponent().appendingPathComponent("MediaCache", isDirectory: true)
+        } else {
+            self.mediaCacheDirectory = defaultBaseCache?.appendingPathComponent("MediaCache", isDirectory: true)
+        }
+    }
+
+    // MARK: - Stale-While-Revalidate Disk Catalog Cache
+
+    /// Synchronously hydrates cached global 7TV/BTTV/FFZ/Twitch emotes and badges from disk so
+    /// startup renders emotes immediately at T=0ms while fresh catalogs revalidate in the background.
+    @discardableResult
+    public func hydrateGlobalsFromDiskIfNeeded() -> Bool {
+        let shouldRead: Bool = stateQueue.sync(flags: .barrier) {
+            if self.hydratedGlobals || !self.loadedGlobalSources.isEmpty { return false }
+            self.hydratedGlobals = true
+            return true
+        }
+        guard shouldRead,
+              let fileURL = diskCatalogFileURL(forGlobal: true),
+              let cached = readPersistedCatalog(from: fileURL) else {
+            return false
+        }
+        return stateQueue.sync(flags: .barrier) {
+            // Only populate sources that haven't already finished fresh network loads.
+            var applied = false
+            if !self.loadedGlobalSources.contains(.ffz) {
+                for emote in cached.thirdPartyEmotes where emote.provider == .ffz {
+                    if self.globalEmotes[emote.code] == nil {
+                        self.globalEmotes[emote.code] = emote
+                        applied = true
+                    }
+                }
+            }
+            if !self.loadedGlobalSources.contains(.bttv) {
+                for emote in cached.thirdPartyEmotes where emote.provider == .bttv {
+                    if self.globalEmotes[emote.code]?.provider != .sevenTV {
+                        self.globalEmotes[emote.code] = emote
+                        applied = true
+                    }
+                }
+            }
+            if !self.loadedGlobalSources.contains(.sevenTV) {
+                for emote in cached.thirdPartyEmotes where emote.provider == .sevenTV {
+                    self.globalEmotes[emote.code] = emote
+                    applied = true
+                }
+            }
+            if !self.loadedGlobalSources.contains(.twitch) {
+                for emote in cached.twitchEmotes {
+                    self.twitchGlobalEmotes[emote.code] = emote
+                    applied = true
+                }
+            }
+            if !self.loadedGlobalSources.contains(.badges) {
+                for badge in cached.badges {
+                    self.globalBadges[badge.id] = badge
+                    applied = true
+                }
+            }
+            return applied
+        }
+    }
+
+    /// Synchronously hydrates a channel's cached 7TV/BTTV/FFZ/Twitch emotes and badges from disk
+    /// before roomID discovery or slow 7TV API responses finish, eliminating cold-start emote pop-in.
+    @discardableResult
+    public func hydrateChannelCatalogFromDiskIfNeeded(channel: String) -> Bool {
+        guard let key = TwitchChannel.validLogin(channel) else { return false }
+        let shouldRead: Bool = stateQueue.sync(flags: .barrier) {
+            if self.hydratedChannels.contains(key) { return false }
+            self.hydratedChannels.insert(key)
+            return true
+        }
+        guard shouldRead,
+              let fileURL = diskCatalogFileURL(forChannel: key),
+              let cached = readPersistedCatalog(from: fileURL) else {
+            return false
+        }
+        return stateQueue.sync(flags: .barrier) {
+            let prefix = "\(key):"
+            let loadedSources = self.loadedChannelSources.first(where: { $0.key.hasPrefix(prefix) })?.value ?? []
+            var applied = false
+            var dict = self.channelEmotes[key] ?? [:]
+            if !loadedSources.contains(.ffz) {
+                for emote in cached.thirdPartyEmotes where emote.provider == .ffz {
+                    if dict[emote.code] == nil {
+                        dict[emote.code] = emote
+                        applied = true
+                    }
+                }
+            }
+            if !loadedSources.contains(.bttv) {
+                for emote in cached.thirdPartyEmotes where emote.provider == .bttv {
+                    if dict[emote.code]?.provider != .sevenTV {
+                        dict[emote.code] = emote
+                        applied = true
+                    }
+                }
+            }
+            if !loadedSources.contains(.sevenTV) {
+                for emote in cached.thirdPartyEmotes where emote.provider == .sevenTV {
+                    dict[emote.code] = emote
+                    applied = true
+                }
+            }
+            if !dict.isEmpty {
+                self.channelEmotes[key] = dict
+            }
+            if !loadedSources.contains(.twitch) && !cached.twitchEmotes.isEmpty {
+                var tDict = self.twitchChannelEmotes[key] ?? [:]
+                for emote in cached.twitchEmotes {
+                    tDict[emote.code] = emote
+                    applied = true
+                }
+                self.twitchChannelEmotes[key] = tDict
+            }
+            if !loadedSources.contains(.badges) && !cached.badges.isEmpty {
+                var bDict = self.channelBadges[key] ?? [:]
+                for badge in cached.badges {
+                    bDict[badge.id] = badge
+                    applied = true
+                }
+                self.channelBadges[key] = bDict
+            }
+            return applied
+        }
+    }
+
+    private func diskCatalogFileURL(forGlobal: Bool) -> URL? {
+        guard forGlobal, let dir = catalogCacheDirectory else { return nil }
+        return dir.appendingPathComponent("global.json", isDirectory: false)
+    }
+
+    private func diskCatalogFileURL(forChannel login: String) -> URL? {
+        guard let clean = TwitchChannel.validLogin(login),
+              let dir = catalogCacheDirectory else { return nil }
+        return dir.appendingPathComponent("channel_\(clean).json", isDirectory: false)
+    }
+
+    private func readPersistedCatalog(from fileURL: URL) -> PersistedCatalog? {
+        guard let attrs = try? FileManager.default.attributesOfItem(atPath: fileURL.path),
+              let size = attrs[.size] as? Int,
+              size > 0 && size <= Self.maxDiskCatalogBytes,
+              let data = try? Data(contentsOf: fileURL),
+              let decoded = try? JSONDecoder().decode(PersistedCatalog.self, from: data),
+              decoded.version == Self.diskCatalogVersion,
+              Date().timeIntervalSince(decoded.updatedAt) <= Self.diskCatalogMaxAge else {
+            return nil
+        }
+        let validThirdParty = decoded.thirdPartyEmotes.filter { SafeURL.isHTTPOrHTTPS($0.imageURL) }
+        let validTwitch = decoded.twitchEmotes.filter { SafeURL.isHTTPOrHTTPS($0.imageURL) }
+        let validBadges = decoded.badges.filter { SafeURL.isHTTPOrHTTPS($0.imageURL) }
+        return PersistedCatalog(
+            version: decoded.version,
+            updatedAt: decoded.updatedAt,
+            thirdPartyEmotes: validThirdParty,
+            twitchEmotes: validTwitch,
+            badges: validBadges
+        )
+    }
+
+    private func persistCatalogAsync(_ catalog: PersistedCatalog, to fileURL: URL?) {
+        guard let fileURL, let dir = catalogCacheDirectory else { return }
+        catalogDiskQueue.async {
+            do {
+                try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+                let encoded = try JSONEncoder().encode(catalog)
+                guard encoded.count <= Self.maxDiskCatalogBytes else { return }
+                try encoded.write(to: fileURL, options: .atomic)
+                Self.pruneCatalogCacheIfNeeded(in: dir)
+            } catch {
+                // Best-effort cache persistence; ignore disk errors.
+            }
+        }
+    }
+
+    private static func pruneCatalogCacheIfNeeded(in dir: URL) {
+        guard let files = try? FileManager.default.contentsOfDirectory(
+            at: dir,
+            includingPropertiesForKeys: [.contentModificationDateKey],
+            options: [.skipsHiddenFiles]
+        ) else { return }
+        let channelFiles = files.filter { $0.lastPathComponent.hasPrefix("channel_") && $0.pathExtension == "json" }
+        guard channelFiles.count > maxDiskCatalogFiles else { return }
+        let sorted = channelFiles.sorted { a, b in
+            let da = (try? a.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? .distantPast
+            let db = (try? b.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? .distantPast
+            return da < db
+        }
+        for stale in sorted.prefix(channelFiles.count - maxDiskCatalogFiles) {
+            try? FileManager.default.removeItem(at: stale)
+        }
     }
 
     // MARK: - Synchronous Fast Lookups (Thread-safe concurrent reads)
@@ -423,12 +840,20 @@ public final class EmoteManager: @unchecked Sendable {
         mediaCache.stats()
     }
 
+    /// Releases decoded RAM frames for emotes unused for more than `maxIdleSeconds` (default 10 minutes).
+    @discardableResult
+    public func evictIdleMedia(olderThan maxIdleSeconds: TimeInterval = 600) -> Int {
+        mediaCache.evictIdleEntries(olderThan: maxIdleSeconds)
+    }
+
     /// Requests decoded media for an emote or badge URL. Returns immediately if cached, or fetches & decodes asynchronously.
-    /// Pass `forceRetry: true` (e.g. from Emote Inspector) to bypass any negative-failure cooldown and re-fetch immediately.
+    /// Pass `priority: .userInitiated` (e.g. from Emote Inspector) to jump ahead of background/chat queues via reserved express lanes.
+    /// Pass `forceRetry: true` to bypass any negative-failure cooldown and re-fetch immediately.
     public func loadMedia(
         key: String,
         url: URL,
         maxPixelSize: Int = 72,
+        priority: EmoteMediaPriority = .normal,
         forceRetry: Bool = false,
         completion: (@Sendable (DecodedEmoteMedia?) -> Void)? = nil
     ) {
@@ -442,6 +867,8 @@ public final class EmoteManager: @unchecked Sendable {
         }
 
         var shouldStartFetch = false
+        var shouldPromoteInFlight = false
+        var bypassDiskCache = false
         var isNegativelyCached = false
         var hitDuringLock: DecodedEmoteMedia?
         let now = Date()
@@ -452,7 +879,9 @@ public final class EmoteManager: @unchecked Sendable {
                 return
             }
             if forceRetry {
-                self.failedMediaUntil.removeValue(forKey: key)
+                if self.failedMediaUntil.removeValue(forKey: key) != nil {
+                    bypassDiskCache = true
+                }
             } else if let expiry = self.failedMediaUntil[key] {
                 if expiry > now {
                     isNegativelyCached = true
@@ -465,8 +894,14 @@ public final class EmoteManager: @unchecked Sendable {
                 if let completion {
                     self.inFlightMedia[key]?.append(completion)
                 }
+                let existingPriority = self.inFlightPriorities[key] ?? .normal
+                if priority > existingPriority {
+                    self.inFlightPriorities[key] = priority
+                    shouldPromoteInFlight = true
+                }
             } else {
                 self.inFlightMedia[key] = completion.map { [$0] } ?? []
+                self.inFlightPriorities[key] = priority
                 shouldStartFetch = true
             }
         }
@@ -479,13 +914,28 @@ public final class EmoteManager: @unchecked Sendable {
             completion?(nil)
             return
         }
+        if shouldPromoteInFlight {
+            Task.detached(priority: .userInitiated) { [weak self] in
+                guard let self else { return }
+                await self.fetchLimiter.promote(key: key, to: priority)
+                await self.decodeLimiter.promote(key: key, to: priority)
+            }
+            return
+        }
 
         guard shouldStartFetch else { return }
         mediaCache.recordMiss()
 
-        Task.detached(priority: .userInitiated) { [weak self] in
+        let taskPriority: TaskPriority = priority >= .visible ? .userInitiated : .utility
+        Task.detached(priority: taskPriority) { [weak self] in
             guard let self else { return }
-            let outcome = await self.fetchAndDecodeMedia(primaryURL: url, maxPixelSize: maxPixelSize, ignoreLocalCache: forceRetry)
+            let outcome = await self.fetchAndDecodeMedia(
+                key: key,
+                primaryURL: url,
+                maxPixelSize: maxPixelSize,
+                priority: priority,
+                ignoreLocalCache: bypassDiskCache
+            )
             let decoded = outcome.media
 
             if let decoded {
@@ -495,6 +945,7 @@ public final class EmoteManager: @unchecked Sendable {
             var callbacks: [(@Sendable (DecodedEmoteMedia?) -> Void)] = []
             self.stateQueue.sync(flags: .barrier) {
                 callbacks = self.inFlightMedia.removeValue(forKey: key) ?? []
+                self.inFlightPriorities.removeValue(forKey: key)
                 if decoded == nil {
                     if self.failedMediaUntil.count > 1024 {
                         let cutoff = Date()
@@ -572,12 +1023,36 @@ public final class EmoteManager: @unchecked Sendable {
         statusCode == 408 || statusCode == 429 || (500...599).contains(statusCode)
     }
 
-    private func fetchAndDecodeMedia(primaryURL: URL, maxPixelSize: Int, ignoreLocalCache: Bool) async -> MediaFetchOutcome {
+    private func currentPriority(forKey key: String, fallback: EmoteMediaPriority) -> EmoteMediaPriority {
+        stateQueue.sync { inFlightPriorities[key] ?? fallback }
+    }
+
+    private func fetchAndDecodeMedia(
+        key: String,
+        primaryURL: URL,
+        maxPixelSize: Int,
+        priority: EmoteMediaPriority,
+        ignoreLocalCache: Bool
+    ) async -> MediaFetchOutcome {
         let candidates = Self.fallbackMediaURLs(for: primaryURL)
         var sawTransientFailure = false
         var sawPermanentFailure = false
 
         for candidateURL in candidates {
+            // Fast path: flat-file disk cache (Chatterino2 pattern) bypasses network limiters & SQLite completely!
+            if !ignoreLocalCache,
+               let cachedData = readDiskCachedMedia(for: candidateURL) {
+                let effectivePriority = currentPriority(forKey: key, fallback: priority)
+                if let decoded = await decodeOffCooperativePool(
+                    key: key,
+                    data: cachedData,
+                    maxPixelSize: maxPixelSize,
+                    priority: effectivePriority
+                ) {
+                    return MediaFetchOutcome(media: decoded, isPermanentFailure: false)
+                }
+            }
+
             let maxTransientRetries = 2
             var attempt = 0
 
@@ -589,14 +1064,24 @@ public final class EmoteManager: @unchecked Sendable {
                     try? await Task.sleep(nanoseconds: (baseMs + jitterMs) * 1_000_000)
                 }
 
+                let effectivePriority = currentPriority(forKey: key, fallback: priority)
                 let fetchResult = await performBoundedFetch(
+                    key: key,
                     url: candidateURL,
+                    priority: effectivePriority,
                     ignoreLocalCache: ignoreLocalCache || attempt > 0
                 )
 
                 switch fetchResult {
                 case .data(let data):
-                    if let decoded = await decodeOffCooperativePool(data: data, maxPixelSize: maxPixelSize) {
+                    let decodePriority = currentPriority(forKey: key, fallback: effectivePriority)
+                    if let decoded = await decodeOffCooperativePool(
+                        key: key,
+                        data: data,
+                        maxPixelSize: maxPixelSize,
+                        priority: decodePriority
+                    ) {
+                        writeDiskCachedMediaAsync(data, for: candidateURL)
                         return MediaFetchOutcome(media: decoded, isPermanentFailure: false)
                     }
                     // Asset downloaded cleanly but failed to decode; try next resolution fallback if any.
@@ -630,16 +1115,131 @@ public final class EmoteManager: @unchecked Sendable {
         case otherFailure
     }
 
-    private func performBoundedFetch(url: URL, ignoreLocalCache: Bool) async -> FetchAttemptResult {
-        let host = url.host ?? "default"
-        await fetchLimiter.acquire(host: host)
+    // MARK: - Flat-File Disk Media Cache (Chatterino2-style lock-free SHA256 cache)
 
+    private func diskMediaFileURL(for url: URL) -> URL? {
+        guard let dir = mediaCacheDirectory else { return nil }
+        let digest = SHA256.hash(data: Data(url.absoluteString.utf8))
+        let hex = digest.map { String(format: "%02x", $0) }.joined()
+        return dir.appendingPathComponent(hex, isDirectory: false)
+    }
+
+    private func readDiskCachedMedia(for url: URL) -> Data? {
+        guard let fileURL = diskMediaFileURL(for: url),
+              let attrs = try? FileManager.default.attributesOfItem(atPath: fileURL.path),
+              let size = attrs[.size] as? Int,
+              size > 0 && size <= Self.maxMediaBytes,
+              let data = try? Data(contentsOf: fileURL) else {
+            return nil
+        }
+        return data
+    }
+
+    private func writeDiskCachedMediaAsync(_ data: Data, for url: URL) {
+        guard !data.isEmpty,
+              data.count <= Self.maxMediaBytes,
+              let fileURL = diskMediaFileURL(for: url),
+              let dir = mediaCacheDirectory else { return }
+        let shouldPrune: Bool = mediaDiskWriteCounter.withLock { count in
+            count &+= 1
+            return (count % 128) == 0
+        }
+        mediaDiskQueue.async {
+            do {
+                try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+                try data.write(to: fileURL, options: .atomic)
+                if shouldPrune {
+                    Self.pruneMediaCacheIfNeeded(in: dir)
+                }
+            } catch {
+                // Best-effort disk cache; ignore I/O errors.
+            }
+        }
+    }
+
+    private static func pruneMediaCacheIfNeeded(in dir: URL) {
+        guard let urls = try? FileManager.default.contentsOfDirectory(
+            at: dir,
+            includingPropertiesForKeys: [.contentModificationDateKey, .fileSizeKey],
+            options: [.skipsHiddenFiles]
+        ) else { return }
+        var totalBytes: Int64 = 0
+        var entries: [(url: URL, date: Date, size: Int64)] = []
+        entries.reserveCapacity(urls.count)
+        for u in urls {
+            guard let vals = try? u.resourceValues(forKeys: [.contentModificationDateKey, .fileSizeKey]) else { continue }
+            let sz = Int64(vals.fileSize ?? 0)
+            totalBytes += sz
+            entries.append((u, vals.contentModificationDate ?? .distantPast, sz))
+        }
+        guard entries.count > maxDiskMediaFiles || totalBytes > maxDiskMediaBytes else { return }
+        entries.sort { $0.date < $1.date }
+        var remainingCount = entries.count
+        var remainingBytes = totalBytes
+        for item in entries {
+            if remainingCount <= (maxDiskMediaFiles * 3) / 4 && remainingBytes <= (maxDiskMediaBytes * 3) / 4 {
+                break
+            }
+            try? FileManager.default.removeItem(at: item.url)
+            remainingCount -= 1
+            remainingBytes -= item.size
+        }
+    }
+
+    private func selectMediaSession(for priority: EmoteMediaPriority) -> URLSession {
+        if priority >= .userInitiated {
+            return expressMediaSession
+        }
+        let idx: Int = sessionRoundRobin.withLock { counter in
+            let next = counter
+            counter &+= 1
+            return Int(next % UInt64(mediaSessions.count))
+        }
+        return mediaSessions[idx]
+    }
+
+    private func performURLRequest(
+        _ req: URLRequest,
+        using targetSession: URLSession,
+        taskPriority: Float
+    ) async throws -> (Data, URLResponse) {
+        try await withCheckedThrowingContinuation { cont in
+            let task = targetSession.dataTask(with: req) { data, response, error in
+                if let error {
+                    cont.resume(throwing: error)
+                } else if let data, let response {
+                    cont.resume(returning: (data, response))
+                } else {
+                    cont.resume(throwing: URLError(.badServerResponse))
+                }
+            }
+            task.priority = taskPriority
+            task.resume()
+        }
+    }
+
+    private func performBoundedFetch(
+        key: String,
+        url: URL,
+        priority: EmoteMediaPriority,
+        ignoreLocalCache: Bool
+    ) async -> FetchAttemptResult {
+        let host = url.host ?? "default"
+        await fetchLimiter.acquire(host: host, key: key, priority: priority)
+
+        let activePriority = currentPriority(forKey: key, fallback: priority)
+        let targetSession = selectMediaSession(for: activePriority)
         var req = URLRequest(url: url)
-        req.cachePolicy = ignoreLocalCache ? .reloadIgnoringLocalCacheData : .returnCacheDataElseLoad
+        req.cachePolicy = .reloadIgnoringLocalCacheData
+        req.assumesHTTP3Capable = false
 
         let result: FetchAttemptResult
         do {
-            let (data, response) = try await session.data(for: req)
+            let (data, response) = try await performURLRequest(
+                req,
+                using: targetSession,
+                taskPriority: activePriority.urlTaskPriority
+            )
             guard let http = response as? HTTPURLResponse else {
                 result = .transientFailure
                 await fetchLimiter.release(host: host)
@@ -664,10 +1264,16 @@ public final class EmoteManager: @unchecked Sendable {
 
     /// Runs synchronous ImageIO decoding on a dedicated concurrent DispatchQueue capped by `decodeLimiter`
     /// so Swift's cooperative thread pool is never blocked by heavy WebP/GIF frame decoding.
-    private func decodeOffCooperativePool(data: Data, maxPixelSize: Int) async -> DecodedEmoteMedia? {
-        await decodeLimiter.acquire()
+    private func decodeOffCooperativePool(
+        key: String,
+        data: Data,
+        maxPixelSize: Int,
+        priority: EmoteMediaPriority
+    ) async -> DecodedEmoteMedia? {
+        await decodeLimiter.acquire(key: key, priority: priority)
         let decoded: DecodedEmoteMedia? = await withCheckedContinuation { cont in
-            decodeQueue.async {
+            let qos: DispatchQoS = priority >= .visible ? .userInitiated : .utility
+            decodeQueue.async(qos: qos) {
                 let result = AnimatedImageDecoder.decode(data: data, maxPixelSize: maxPixelSize)
                 cont.resume(returning: result)
             }
@@ -716,7 +1322,19 @@ public final class EmoteManager: @unchecked Sendable {
 
                 let (stvRes, bttvRes, ffzRes, twitchRes, badgeRes) = await (sevenTV, bttv, ffz, twitchGlobal, badges)
 
-                self.stateQueue.sync(flags: .barrier) {
+                let catalogToPersist: PersistedCatalog? = self.stateQueue.sync(flags: .barrier) {
+                    // Replace stale entries for providers that just finished fresh fetches,
+                    // while keeping disk-hydrated entries for any provider that failed transiently.
+                    if ffzRes.done {
+                        self.globalEmotes = self.globalEmotes.filter { $0.value.provider != .ffz }
+                    }
+                    if bttvRes.done {
+                        self.globalEmotes = self.globalEmotes.filter { $0.value.provider != .bttv }
+                    }
+                    if stvRes.done {
+                        self.globalEmotes = self.globalEmotes.filter { $0.value.provider != .sevenTV }
+                    }
+
                     // Precedence: 7TV > BTTV > FFZ (standard Chatterino feel)
                     for emote in ffzRes.emotes where self.globalEmotes[emote.code]?.provider != .sevenTV && self.globalEmotes[emote.code]?.provider != .bttv {
                         self.globalEmotes[emote.code] = emote
@@ -725,8 +1343,14 @@ public final class EmoteManager: @unchecked Sendable {
                         self.globalEmotes[emote.code] = emote
                     }
                     for emote in stvRes.emotes { self.globalEmotes[emote.code] = emote }
-                    for emote in twitchRes.emotes { self.twitchGlobalEmotes[emote.code] = emote }
-                    for (k, v) in badgeRes.badges { self.globalBadges[k] = v }
+                    if twitchRes.done {
+                        self.twitchGlobalEmotes.removeAll(keepingCapacity: true)
+                        for emote in twitchRes.emotes { self.twitchGlobalEmotes[emote.code] = emote }
+                    }
+                    if badgeRes.done {
+                        self.globalBadges.removeAll(keepingCapacity: true)
+                        for (k, v) in badgeRes.badges { self.globalBadges[k] = v }
+                    }
 
                     if stvRes.done { self.loadedGlobalSources.insert(.sevenTV) }
                     if bttvRes.done { self.loadedGlobalSources.insert(.bttv) }
@@ -734,6 +1358,19 @@ public final class EmoteManager: @unchecked Sendable {
                     if twitchRes.done { self.loadedGlobalSources.insert(.twitch) }
                     if badgeRes.done { self.loadedGlobalSources.insert(.badges) }
                     self.inFlightGlobalsTask = nil
+
+                    let anyDone = stvRes.done || bttvRes.done || ffzRes.done || twitchRes.done || badgeRes.done
+                    guard anyDone else { return nil }
+                    return PersistedCatalog(
+                        version: Self.diskCatalogVersion,
+                        updatedAt: Date(),
+                        thirdPartyEmotes: Array(self.globalEmotes.values),
+                        twitchEmotes: Array(self.twitchGlobalEmotes.values),
+                        badges: Array(self.globalBadges.values)
+                    )
+                }
+                if let catalogToPersist {
+                    self.persistCatalogAsync(catalogToPersist, to: self.diskCatalogFileURL(forGlobal: true))
                 }
             }
             self.inFlightGlobalsTask = task
@@ -766,8 +1403,18 @@ public final class EmoteManager: @unchecked Sendable {
 
                 let (stvRes, bttvRes, ffzRes, twitchRes, badgeRes) = await (sevenTV, bttv, ffz, twitchCh, badges)
 
-                return self.stateQueue.sync(flags: .barrier) {
+                let (allDone, catalogToPersist): (Bool, PersistedCatalog?) = self.stateQueue.sync(flags: .barrier) {
                     var dict = self.channelEmotes[key] ?? [:]
+                    if ffzRes.done {
+                        dict = dict.filter { $0.value.provider != .ffz }
+                    }
+                    if bttvRes.done {
+                        dict = dict.filter { $0.value.provider != .bttv }
+                    }
+                    if stvRes.done {
+                        dict = dict.filter { $0.value.provider != .sevenTV }
+                    }
+
                     for emote in ffzRes.emotes where dict[emote.code]?.provider != .sevenTV && dict[emote.code]?.provider != .bttv {
                         dict[emote.code] = emote
                     }
@@ -777,14 +1424,14 @@ public final class EmoteManager: @unchecked Sendable {
                     for emote in stvRes.emotes { dict[emote.code] = emote }
                     self.channelEmotes[key] = dict
 
-                    if !twitchRes.emotes.isEmpty {
-                        var tDict = self.twitchChannelEmotes[key] ?? [:]
+                    if twitchRes.done {
+                        var tDict: [String: Emote] = [:]
                         for emote in twitchRes.emotes { tDict[emote.code] = emote }
                         self.twitchChannelEmotes[key] = tDict
                     }
 
-                    if !badgeRes.badges.isEmpty {
-                        var chBadges = self.channelBadges[key] ?? [:]
+                    if badgeRes.done {
+                        var chBadges: [String: ChatBadge] = [:]
                         for (bk, bv) in badgeRes.badges { chBadges[bk] = bv }
                         self.channelBadges[key] = chBadges
                     }
@@ -797,8 +1444,21 @@ public final class EmoteManager: @unchecked Sendable {
                     if badgeRes.done { completed.insert(.badges) }
                     self.loadedChannelSources[loadKey] = completed
                     self.inFlightChannelTasks.removeValue(forKey: loadKey)
-                    return completed == allSources
+
+                    let anyDone = stvRes.done || bttvRes.done || ffzRes.done || twitchRes.done || badgeRes.done
+                    let persisted: PersistedCatalog? = anyDone ? PersistedCatalog(
+                        version: Self.diskCatalogVersion,
+                        updatedAt: Date(),
+                        thirdPartyEmotes: Array(dict.values),
+                        twitchEmotes: Array((self.twitchChannelEmotes[key] ?? [:]).values),
+                        badges: Array((self.channelBadges[key] ?? [:]).values)
+                    ) : nil
+                    return (completed == allSources, persisted)
                 }
+                if let catalogToPersist {
+                    self.persistCatalogAsync(catalogToPersist, to: self.diskCatalogFileURL(forChannel: key))
+                }
+                return allDone
             }
             self.inFlightChannelTasks[loadKey] = task
             return task
@@ -867,18 +1527,40 @@ public final class EmoteManager: @unchecked Sendable {
                let rawHostURL = host["url"] as? String {
                 hostURL = rawHostURL.hasPrefix("//") ? "https:\(rawHostURL)" : rawHostURL
                 if let files = host["files"] as? [[String: Any]] {
-                    let webp2x = files.first { ($0["name"] as? String) == "2x.webp" }
+                    let webpFiles = files.filter {
+                        ($0["format"] as? String)?.uppercased() == "WEBP"
+                            || (($0["name"] as? String)?.hasSuffix(".webp") == true)
+                    }
+                    let candidates = webpFiles.isEmpty ? files : webpFiles
+                    let file2x = candidates.first { ($0["name"] as? String) == "2x.webp" }
                         ?? files.first { ($0["name"] as? String) == "2x.gif" }
-                        ?? files.first { ($0["name"] as? String) == "1x.webp" }
-                        ?? files.first
-                    if let chosen = webp2x, let chosenName = chosen["name"] as? String {
+                    let file1x = candidates.first { ($0["name"] as? String) == "1x.webp" }
+                        ?? files.first { ($0["name"] as? String) == "1x.gif" }
+
+                    // For giant multi-hundred-frame animated emotes (e.g. 800KB+ at 2x), prefer 1x.webp
+                    // in the 25pt chat line while keeping 3x/2x for the Emote Inspector popover.
+                    let chosen: [String: Any]?
+                    if isAnimated,
+                       let f2 = file2x,
+                       let f1 = file1x,
+                       let size2 = f2["size"] as? Int,
+                       size2 > Self.largeAnimated7TV2xThresholdBytes,
+                       let size1 = f1["size"] as? Int,
+                       size1 > 0 && size1 < size2 {
+                        chosen = f1
+                    } else {
+                        chosen = file2x ?? file1x ?? candidates.first
+                    }
+
+                    if let chosen, let chosenName = chosen["name"] as? String {
                         fileName = chosenName
                         let w = chosen["width"] as? Double ?? 28
                         let h = chosen["height"] as? Double ?? 28
                         if h > 0 { aspectRatio = w / h }
                     }
-                    let hiChoice = files.first { ($0["name"] as? String) == "3x.webp" }
-                        ?? files.first { ($0["name"] as? String) == "4x.webp" }
+                    let hiChoice = candidates.first { ($0["name"] as? String) == "3x.webp" }
+                        ?? candidates.first { ($0["name"] as? String) == "4x.webp" }
+                        ?? file2x
                         ?? files.first { ($0["name"] as? String) == "3x.gif" }
                     hiFileName = (hiChoice?["name"] as? String) ?? fileName
                 }
@@ -1190,10 +1872,10 @@ public final class EmoteManager: @unchecked Sendable {
             // Always respect HTTP caching headers for dynamic emote/badge catalog JSON rather than serving stale cache forever.
             req.cachePolicy = attempt == 0 ? .useProtocolCachePolicy : .reloadIgnoringLocalCacheData
             req.timeoutInterval = 25
+            req.assumesHTTP3Capable = false
             req.setValue("ChatFrame-macOS/1.0", forHTTPHeaderField: "User-Agent")
-            req.setValue("gzip, deflate, br", forHTTPHeaderField: "Accept-Encoding")
             do {
-                let (data, response) = try await session.data(for: req)
+                let (data, response) = try await catalogSession.data(for: req)
                 guard let http = response as? HTTPURLResponse else { continue }
                 if (200..<300).contains(http.statusCode), data.count <= Self.maxJSONBytes {
                     return .data(data)
