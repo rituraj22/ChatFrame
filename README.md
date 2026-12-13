@@ -56,10 +56,10 @@ xattr -dr com.apple.quarantine /Applications/ChatFrame.app
 > ```
 > To update later: `brew upgrade --cask chatframe`.
 
-### Option 2: Direct Download
+### Option 2: Direct Download (.dmg)
 
-1. Download [**ChatFrame-macOS-arm64.zip**](https://github.com/rituraj22/ChatFrame/releases/latest/download/ChatFrame-macOS-arm64.zip) from [GitHub Releases](https://github.com/rituraj22/ChatFrame/releases/latest).
-2. Double-click the `.zip` and drag **`ChatFrame.app`** into **`/Applications`**.
+1. Download [**ChatFrame-macOS-arm64.dmg**](https://github.com/rituraj22/ChatFrame/releases/latest/download/ChatFrame-macOS-arm64.dmg) from [GitHub Releases](https://github.com/rituraj22/ChatFrame/releases/latest).
+2. Open the `.dmg` and drag **`ChatFrame.app`** onto the **`Applications`** shortcut.
 3. Because ChatFrame is free and open-source without Apple's paid notarization, macOS flags downloaded apps until you clear the quarantine attribute once in Terminal:
    ```bash
    xattr -dr com.apple.quarantine /Applications/ChatFrame.app
