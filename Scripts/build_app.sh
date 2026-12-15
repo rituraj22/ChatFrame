@@ -104,6 +104,8 @@ ${ICON_NAME_PLIST}
     <string>public.app-category.social-networking</string>
     <key>LSMinimumSystemVersion</key>
     <string>14.0</string>
+    <key>LSMultipleInstancesProhibited</key>
+    <true/>
     <key>NSHighResolutionCapable</key>
     <true/>
     <key>NSPrincipalClass</key>

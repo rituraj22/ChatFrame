@@ -20,7 +20,7 @@ struct ChatterApp: App {
     }
 
     var body: some Scene {
-        WindowGroup("ChatFrame") {
+        Window("ChatFrame", id: "main") {
             MainWindowView(engine: engine, settingsStore: settingsStore)
                 .frame(minWidth: 740, minHeight: 480)
                 .onAppear {
@@ -29,7 +29,11 @@ struct ChatterApp: App {
                     appDelegate.backgroundController = backgroundController
                     appDelegate.engine = engine
                     TabShortcutMonitor.shared.attach(engine: engine)
-                    LiveNotificationCenterBridge.shared.attach(engine: engine, settingsStore: settingsStore)
+                    LiveNotificationCenterBridge.shared.attach(
+                        engine: engine,
+                        settingsStore: settingsStore,
+                        backgroundController: backgroundController
+                    )
                     configureMainWindowChrome()
                 }
                 .onReceive(NotificationCenter.default.publisher(for: .chatterHideToBackgroundMode)) { _ in
@@ -478,12 +482,20 @@ final class ChatterAppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
-        if !flag {
-            Task { @MainActor in
+        MainActor.assumeIsolated {
+            if self.engine?.isHeadlessBackgroundMode == true {
                 self.backgroundController?.restoreFromBackgroundMode()
+            } else if let win = self.backgroundController?.registeredMainWindow
+                ?? NSApp.windows.first(where: { $0.canBecomeMain && !$0.isSheet }) {
+                if win.isMiniaturized {
+                    win.deminiaturize(nil)
+                }
+                NSApp.activate(ignoringOtherApps: true)
+                win.makeKeyAndOrderFront(nil)
             }
         }
-        return true
+        // Always return false so AppKit / SwiftUI never spawns a duplicate window on Dock click or reopen.
+        return false
     }
 
     func applicationWillTerminate(_ notification: Notification) {
@@ -514,14 +526,16 @@ private final class LiveNotificationCenterBridge: NSObject, UNUserNotificationCe
     private var isAttached = false
     private weak var engine: ChatEngine?
     private weak var settingsStore: SettingsStore?
+    private weak var backgroundController: BackgroundModeController?
 
     private var canUseUserNotifications: Bool {
         Bundle.main.bundleURL.pathExtension == "app" && Bundle.main.bundleIdentifier != nil
     }
 
-    func attach(engine: ChatEngine, settingsStore: SettingsStore) {
+    func attach(engine: ChatEngine, settingsStore: SettingsStore, backgroundController: BackgroundModeController) {
         self.engine = engine
         self.settingsStore = settingsStore
+        self.backgroundController = backgroundController
         guard !isAttached else { return }
         isAttached = true
 
@@ -587,8 +601,16 @@ private final class LiveNotificationCenterBridge: NSObject, UNUserNotificationCe
     ) {
         let channel = response.notification.request.content.userInfo["channel"] as? String
         Task { @MainActor in
+            if let bg = self.backgroundController, self.engine?.isHeadlessBackgroundMode == true {
+                bg.restoreFromBackgroundMode(openChannel: channel)
+                return
+            }
             NSApp.activate(ignoringOtherApps: true)
-            if let win = NSApp.windows.first(where: { $0.canBecomeMain }) {
+            if let win = self.backgroundController?.registeredMainWindow
+                ?? NSApp.windows.first(where: { $0.canBecomeMain && !$0.isSheet }) {
+                if win.isMiniaturized {
+                    win.deminiaturize(nil)
+                }
                 win.makeKeyAndOrderFront(nil)
             }
             if let channel, let engine = self.engine, let settingsStore = self.settingsStore {

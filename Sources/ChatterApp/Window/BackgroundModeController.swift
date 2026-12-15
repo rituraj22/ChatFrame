@@ -32,6 +32,10 @@ public final class BackgroundModeController: NSObject, NSMenuDelegate, NSWindowD
         syncStatusItem(enabled: settingsStore.settings.enableBackgroundMode)
     }
 
+    public var registeredMainWindow: NSWindow? {
+        mainWindow
+    }
+
     public func registerMainWindow(_ window: NSWindow) {
         self.mainWindow = window
         if window.delegate !== self {
@@ -95,7 +99,10 @@ public final class BackgroundModeController: NSObject, NSMenuDelegate, NSWindowD
 
         NotificationCenter.default.post(name: .chatterDidExitHeadlessBackgroundMode, object: nil)
         NSApp.activate(ignoringOtherApps: true)
-        if let win = mainWindow ?? NSApp.windows.first(where: { $0.canBecomeMain }) {
+        if let win = mainWindow ?? NSApp.windows.first(where: { $0.canBecomeMain && !$0.isSheet }) {
+            if win.isMiniaturized {
+                win.deminiaturize(nil)
+            }
             win.makeKeyAndOrderFront(nil)
         }
     }
